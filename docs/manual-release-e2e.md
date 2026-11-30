@@ -71,3 +71,5 @@ DUDU_ANDROID_TEST_CASES=nativeMemorySettingsShowsComputerData npm run android:e2
 在发布分支的 `docs/manual-e2e/<version>.md` 记录候选提交、日期、插件与 DSH 版本、iOS 和安卓的版本及 build。逐项记下操作、预期、实测、证据和结果（通过、失败或待补验）。注明用了哪些测试替身，以及定向自动检查、全量套件和 CI 的实际状态。截图和日志可放在 `.local/manual-e2e/<version>-<commit>/`，提交到仓库的记录只包含脱敏后的内容。
 
 [0.3.0 验收记录](manual-e2e/0.3.0.md)
+
+[0.3.1 验收记录](manual-e2e/0.3.1.md)
