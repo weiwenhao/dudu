@@ -1,12 +1,10 @@
 // This is the application's OAR boundary. build.mjs prepares an unchanged official
 // package plus the reviewed patches; callers never import upstream internals.
-export { claudeRuntime } from './.generated/oar/dist/runtimes/claude/index.js';
-export { codexRuntime } from './.generated/oar/dist/runtimes/codex/index.js';
+export { claudeRuntime, codexRuntime, opencodeRuntime } from './desktop-installation.mjs';
 // The other harnesses OAR drives as one process of their own (ACP: grok, kimi, opencode, antigravity, codebuddy, devin; stream-json: qwen, qoder; and factory's droid).
 // DeepSeek Harness (dsh) is DSH itself, Pi Durable needs host-owned sessions and Cursor needs its SDK: none of them is exported.
 export { grokRuntime } from './.generated/oar/dist/runtimes/grok/index.js';
 export { kimiRuntime } from './.generated/oar/dist/runtimes/kimi/index.js';
-export { opencodeRuntime } from './.generated/oar/dist/runtimes/opencode/index.js';
 export { antigravityRuntime } from './.generated/oar/dist/runtimes/antigravity/index.js';
 export { codebuddyRuntime } from './.generated/oar/dist/runtimes/codebuddy/index.js';
 export { devinRuntime } from './.generated/oar/dist/runtimes/devin/index.js';

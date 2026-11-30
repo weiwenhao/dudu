@@ -10,6 +10,14 @@ DeepSeek Harness (`dsh`, which is DSH itself), Pi Durable (host-owned sessions) 
 reading and process retention remain in `host/providers/`; protocol and native
 process ownership remain in OAR.
 
+`desktop-installation.mjs` adds fallback paths for the local Code component
+downloaded by Claude Desktop on macOS and Windows, the `codex-cli` resource in
+recent macOS ChatGPT builds, and OpenCode desktop builds that bundle their CLI
+on macOS or Windows. Explicit paths and existing OAR discovery take priority.
+OAR probes the selected executable and uses that path for model reads and
+sessions. On Windows, automatic Claude discovery skips the desktop app's
+`claude.exe` execution alias when searching `PATH`.
+
 ## Source of truth and build
 
 - `package.json` depends on the exact official **0.120.0** release and
