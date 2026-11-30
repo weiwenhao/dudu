@@ -74,7 +74,7 @@ struct QuotaSheet: View {
             .overlay(alignment: .leading) {
                 ZStack {
                     if model.refreshing {
-                        ProgressView().controlSize(.mini).accessibilityHidden(true)
+                        DuduLoadingRing(size: 12).accessibilityHidden(true)
                     }
                 }
                 .fixedSize()

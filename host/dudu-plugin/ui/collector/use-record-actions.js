@@ -31,12 +31,13 @@ export function useRecordActions({ request, toast, openIssue, beginMark, refresh
     const mark = async (action, records, message) => {
       if (await saveMark(action, records)) toast({ message });
     };
-    // One or several records shared to the session of an issue (a message to its agent). Sharing to the issue itself is gone from this widget (owner, 2026-11-10).
-    const shareTo = async (records, issue) => {
+    // One or several records and their optional note in a single message to the issue's agent.
+    const shareSession = async (records, issue, note) => {
       const ids = records.map((record) => record.id);
-      if (!ok(await call('inbox/share', { ids, issue: issue.id, to: 'session' }))) { toast({ message: T.toast.failed }); return; }
+      if (!ok(await call('inbox/share', { ids, issue: issue.id, to: 'session', ...(note ? { note } : {}) }))) return false;
       refresh();
       toast({ message: T.collector.toast.sharedSession(issueRef(issue)) });
+      return true;
     };
     return {
       openSource: (record) => window.open(record.url, '_blank', 'noopener,noreferrer'),
@@ -48,8 +49,7 @@ export function useRecordActions({ request, toast, openIssue, beginMark, refresh
       doneMany: (records) => mark('inbox/done', records, T.collector.toast.done),
       remove: (record) => mark('inbox/delete', [record], T.collector.toast.deleted),
       removeMany: (records) => mark('inbox/delete', records, T.collector.toast.deleted),
-      shareSession: (record, issue) => shareTo([record], issue),
-      shareSessionMany: (records, issue) => shareTo(records, issue),
+      shareSession,
       // Fill in context (completion.js): `complete` has the collector's session read the conversation around the record; `follow` waits for one that is running already.
       complete: startCompletion,
       follow: followCompletion,

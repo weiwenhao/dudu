@@ -66,20 +66,20 @@ import kotlin.math.roundToInt
 
 internal val composerVerticalPadding = 8.dp
 
-internal fun Modifier.composerBottomBlur(background: Color, navigationBars: WindowInsets): Modifier {
+internal fun Modifier.composerBottomBlur(background: Color, composerHeight: IntState, navigationBars: WindowInsets): Modifier {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
     return drawWithCache {
         val width = size.width.roundToInt()
         val height = size.height.roundToInt()
-        val fadeHeight = (18.dp + composerVerticalPadding).roundToPx()
-        val stripHeight = minOf(height, fadeHeight + navigationBars.getBottom(this))
-        if (width == 0 || stripHeight == 0) return@drawWithCache onDrawWithContent { drawContent() }
+        val fadeHeight = composerHeight.intValue
+        if (width == 0 || height == 0 || fadeHeight == 0) return@drawWithCache onDrawWithContent { drawContent() }
 
+        val composerTop = height - fadeHeight - composerVerticalPadding.roundToPx() - navigationBars.getBottom(this)
         // Sample a little above the fade so the blur has pixels to draw from at the transition.
         val radius = 8.dp.toPx()
-        val sampleHeight = minOf(height, stripHeight + (3 * radius).roundToInt())
-        val sampleTop = height - sampleHeight
-        val fadeStart = (sampleHeight - stripHeight).toFloat()
+        val sampleTop = (composerTop - (3 * radius).roundToInt()).coerceAtLeast(0)
+        val sampleHeight = height - sampleTop
+        val fadeStart = (composerTop - sampleTop).toFloat()
         val fade = LinearGradient(0f, fadeStart, 0f, fadeStart + fadeHeight,
             android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK, Shader.TileMode.CLAMP)
         val history = obtainGraphicsLayer()
@@ -245,7 +245,7 @@ internal fun TextEditSheet(key: Any, initial: String, saving: Boolean, error: St
             },
             actions = {
                 if (saving) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = chatSecondary())
+                    DeliveryLoadingMark(modifier = Modifier.size(18.dp), color = chatSecondary())
                 } else TextButton(onClick = { save(text) }, enabled = text.isNotBlank(), modifier = Modifier.testTag("$tag-save")) {
                     Text(w("保存"))
                 }

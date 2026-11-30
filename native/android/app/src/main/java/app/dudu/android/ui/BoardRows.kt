@@ -9,7 +9,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -92,8 +91,7 @@ private fun ShelfToggle(entries: List<Conversation>, expanded: Boolean, toggle: 
 /** The spinner a row shows while its own change is saved (the iPhone's small `ProgressView`): in place of the agent's logo, or over a pinned avatar. */
 @Composable
 internal fun RowSpinner(size: Int) {
-    CircularProgressIndicator(Modifier.size(size.dp), strokeWidth = (size / 9f).coerceAtLeast(1.5f).dp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    DeliveryLoadingMark(modifier = Modifier.size(size.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /**

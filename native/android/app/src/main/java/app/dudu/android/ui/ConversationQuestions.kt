@@ -202,8 +202,7 @@ private fun QuestionSheet(
                         Text(if (draft.index == count - 1) w("提交") else w("下一题"),
                             fontSize = 15.sp, fontWeight = FontWeight.Medium,
                             modifier = Modifier.alpha(if (busy) 0f else 1f))
-                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 1.8.dp,
-                            color = MaterialTheme.colorScheme.onPrimary)
+                        if (busy) DeliveryLoadingMark(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary)
                     }
                 }
             }

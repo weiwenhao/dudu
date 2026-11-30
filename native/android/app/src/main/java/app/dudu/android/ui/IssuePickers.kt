@@ -54,7 +54,7 @@ fun IssuePropertySheet(panel: Panel.EditIssue, state: UiState, model: DuduViewMo
             if (full == null || options == null) {
                 SheetHeader(issuePropertyTitle(panel.property), model::dismissPanel)
                 if (actions.busy) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    DeliveryLoadingMark(modifier = Modifier.size(24.dp))
                 } else {
                     Text(w("事项没能加载"), Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = actions::refresh) { Text(stringResource(R.string.retry)) }

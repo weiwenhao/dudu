@@ -84,7 +84,7 @@ private struct UploadingTile: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            ProgressView().controlSize(.small)
+            DuduLoadingRing(size: 16)
             Text(name)
                 .font(.system(size: 11))
                 .foregroundStyle(DuduStyle.chatSecondary)

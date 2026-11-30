@@ -48,6 +48,7 @@ struct QuickSheetPage<Actions: View, Filters: View, Content: View, Footer: View>
     var leading: QuickSheetLeading? = nil
     var showsClose = true
     var active = true
+    var loading = false
     var allowsExpansion = false
     var scrollID: Binding<String?> = .constant(nil)
     var horizontalInset: CGFloat = 20
@@ -156,6 +157,9 @@ struct QuickSheetPage<Actions: View, Filters: View, Content: View, Footer: View>
             .scrollPosition(id: scrollID, anchor: .top)
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
+            .overlay {
+                if loading { DuduLoadingRing() }
+            }
 #if DEBUG && targetEnvironment(simulator)
             .defaultScrollAnchor(reviewAtBottom ? .bottom : nil, for: .initialOffset)
             .defaultScrollAnchor(reviewAtBottom ? .bottom : nil, for: .sizeChanges)

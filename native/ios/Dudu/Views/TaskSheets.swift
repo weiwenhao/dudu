@@ -219,7 +219,7 @@ struct TaskSheet: View {
                     Task { await loadMore() }
                 } label: {
                     Group {
-                        if loadingMore { ProgressView().tint(DuduStyle.muted) } else { Text(L10n.text("加载更多")) }
+                        if loadingMore { DuduLoadingRing() } else { Text(L10n.text("加载更多")) }
                     }
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(DuduStyle.ink)
@@ -570,7 +570,7 @@ struct TaskEditorSheet: View {
                     Button {
                         save()
                     } label: {
-                        if isSaving { ProgressView() } else { Text(L10n.text("保存")) }
+                        if isSaving { DuduLoadingRing() } else { Text(L10n.text("保存")) }
                     }
                     .disabled(!canSave)
                     .accessibilityIdentifier("taskeditor.save")
@@ -632,7 +632,7 @@ struct TaskEditorSheet: View {
             }
             // The choices are being read: the pills below cannot be opened yet.
             if options == nil, !optionsFailed, store.status == .connected {
-                ProgressView().tint(DuduStyle.muted).frame(width: 32, height: 44)
+                DuduLoadingRing().frame(width: 32, height: 44)
                     .accessibilityIdentifier("taskeditor.loading")
             }
         }

@@ -54,17 +54,23 @@ struct SimulatorSheetReview: ViewModifier {
                     quick = state
                     switch kind {
                     case .todo:
-                        await state.todos.refresh(state, using: store)
-                        if name == "todo-expanded", let first = state.todos.issues.first {
-                            state.todos.expandedID = first.id
-                            await state.todos.expand(first, in: state, using: store)
+                        if name == "todo-expanded" {
+                            await state.todos.refresh(state, using: store)
+                            if let first = state.todos.issues.first {
+                                state.todos.expandedID = first.id
+                                await state.todos.expand(first, in: state, using: store)
+                            }
                         }
                     case .info:
-                        await collector.refresh(using: store)
-                        if name == "info-detail" { state.record = collector.items.first }
+                        if name == "info-detail" {
+                            await collector.refresh(using: store)
+                            state.record = collector.items.first
+                        }
                     case .task:
-                        await tasks.refresh(using: store)
-                        if name == "task-detail" { state.task = tasks.items.first }
+                        if name == "task-detail" {
+                            await tasks.refresh(using: store)
+                            state.task = tasks.items.first
+                        }
                     }
                 }
                 if ["subissues", "issue-detail", "issue-agent"].contains(name) {
@@ -130,6 +136,21 @@ struct SimulatorSheetReview: ViewModifier {
             }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
+        case "tool":
+            ConversationToolSheet(call: TranscriptCall(
+                id: "review-tool", name: "write", activity: "write", detail: "report.txt",
+                status: "done", seq: 104, resultSeq: 105
+            ))
+        case "project-files":
+            WorkPanelView(store: store)
+        case "video":
+            if let target = access?.target {
+                ConversationVideoThumbnail(
+                    attachment: TranscriptAttachment(kind: "video", name: "clip.mov", id: "review-video", seq: 100),
+                    target: target, canLoadAttachment: true
+                )
+                .padding(24)
+            }
         case "files", "changes":
             SimulatorFileBrowserReview(delivered: name == "files")
         case "file-preview":
@@ -151,8 +172,13 @@ struct SimulatorSheetReview: ViewModifier {
         guard let computer = store.activeComputer?.id, let session = store.selectedSession else { return nil }
         return ConversationAccess(
             target: DraftTarget(computerID: computer, sessionID: session.id), connected: true,
+            isCurrent: { computer == store.activeComputer?.id && session.id == store.selectedSession?.id },
             request: { method, params in try await store.request(method, params) },
-            loadImage: { _, _, _ in nil }
+            loadImage: { _, _, _ in nil },
+            downloadVideo: { parameters in
+                _ = try await store.request("session.file", parameters)
+                throw DuduFailure.unsupportedRequest
+            }
         )
     }
 }

@@ -165,7 +165,7 @@ struct EmbeddedPageView: View {
                 // The page is still being opened, or DSH's frontend is booting behind this overlay.
                 Color.white
                     .overlay {
-                        ProgressView().tint(DuduStyle.muted)
+                        DuduLoadingRing()
                             .accessibilityIdentifier("embedded.loading")
                     }
             } else if let error = session.error {

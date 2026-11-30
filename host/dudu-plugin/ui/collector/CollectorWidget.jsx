@@ -20,6 +20,7 @@ import { MenuIcon } from '../components/menu-icon.jsx';
 import { ConnectorAvatar } from './ConnectorAvatar.jsx';
 import { COLLECTOR_FIELDS, COLLECTOR_KEYS, COLLECTOR_SCHEMA, SINGLE } from './filters.jsx';
 import { issueRef } from './ConversationPicker.jsx';
+import { ForwardDialog } from './ForwardDialog.jsx';
 import { RecordDialog } from './RecordDialog.jsx';
 import { RecordMenu } from './RecordMenu.jsx';
 import { useCompletion } from './use-completion.js';
@@ -115,6 +116,7 @@ export function CollectorWidget({ request, openIssue }) {
   const items = records.value?.items ?? [];
   const [opened, setOpened] = useState(null);
   const [creating, setCreating] = useState(null);
+  const [forwarding, setForwarding] = useState(null);
 
   // The context menu ticks the first row to enter selection mode; unticking the last one leaves it. Ticks and the Shift anchor reset with the tab or filter.
   // A row that leaves the list is dropped from the ticks, derived at each draw from what was ticked in this scope.
@@ -152,6 +154,7 @@ export function CollectorWidget({ request, openIssue }) {
     <section ref={root} aria-label={T.widgets.titles.collector} className="@container relative flex h-full min-h-0 flex-col"
       // F opens the filter, as in Issues, but only while the focus is in this widget: two widgets on one page would otherwise both answer.
       onKeyDown={(event) => {
+        if (forwarding) return;
         if (event.key === 'Escape' && !event.defaultPrevented && selecting) { event.preventDefault(); clearSelection(); return; }
         if (event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target) || event.key.toLowerCase() !== 'f' || !filterButton.current) return;
         event.preventDefault();
@@ -198,7 +201,9 @@ export function CollectorWidget({ request, openIssue }) {
             onScroll={(event) => { const element = event.currentTarget; if (more && element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_END) wantMore(); }}
           >
             {items.map((record) => (
-              <RecordMenu key={record.id} record={record} tab={tab} request={request} actions={actions} selected={selected.has(record.id)} completing={completion.running.has(record.id)} onSelectRecord={select}>
+              <RecordMenu key={record.id} record={record} tab={tab} request={request} actions={actions} selected={selected.has(record.id)}
+                completing={completion.running.has(record.id)} onSelectRecord={select}
+                onForward={(issue, returnFocus) => setForwarding({ records: [record], issue, returnFocus })}>
                 <Row
                   record={record} tab={tab} selected={selected.has(record.id)} selecting={selecting} marking={marking.has(record.id)} completing={completion.running.has(record.id)} onSelect={select} onOpen={() => setOpened(record)}
                   onDone={actions.done} onRemove={actions.remove} onRestore={actions.restore}
@@ -211,7 +216,7 @@ export function CollectorWidget({ request, openIssue }) {
       {chosen.length > 0 && tab !== 'done' && (
         <BulkBar
           request={request} level={narrow} count={chosen.length} onClear={clearSelection} onSelectAll={allSelected ? undefined : selectAll}
-          onShareSession={(issue) => { actions.shareSessionMany(chosen, issue); clearSelection(); }}
+          onShareSession={(issue, returnFocus) => setForwarding({ records: chosen, issue, returnFocus, onSent: clearSelection })}
           onDone={() => { actions.doneMany(chosen); clearSelection(); }}
           onDelete={() => { actions.removeMany(chosen); clearSelection(); }}
         />
@@ -228,6 +233,7 @@ export function CollectorWidget({ request, openIssue }) {
           completing={completion.running.has(opened.id)} onClose={() => { setOpened(null); refresh(); }}
         />
       )}
+      {forwarding && <ForwardDialog {...forwarding} onForward={actions.shareSession} onClose={() => setForwarding(null)} />}
       {creating && (
         <NewIssueDialog
           key={creating.record.id} open request={request} initial={creating.draft} preset={{ source: 'connector', sourceRef: creating.draft.sourceRef }}

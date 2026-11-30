@@ -57,7 +57,7 @@ struct ComputerConnectionView: View {
                     } label: {
                         HStack(spacing: 12) {
                             if status == .connecting {
-                                ProgressView().controlSize(.small).tint(DuduStyle.muted)
+                                DuduLoadingRing(size: 16)
                                     .frame(width: 22, height: 22)
                             } else {
                                 DuduIcon(.reconnect, size: 22)
@@ -98,7 +98,7 @@ struct ComputerConnectionView: View {
                 Button(action: saveAddresses) {
                     Group {
                         if isSaving {
-                            ProgressView().controlSize(.small).tint(DuduStyle.muted)
+                            DuduLoadingRing(size: 16)
                         } else {
                             DuduBarGlyph(.check)
                         }

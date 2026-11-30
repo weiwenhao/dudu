@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,7 +64,7 @@ internal fun AssistantSuggestions(candidates: List<Completion>, status: Completi
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(4.dp)) {
             if (candidates.isEmpty()) item {
                 Box(Modifier.fillMaxWidth().heightIn(min = 60.dp), contentAlignment = Alignment.Center) {
-                    if (status == CompletionStatus.Loading) CircularProgressIndicator(Modifier.size(20.dp), color = muted, strokeWidth = 2.dp)
+                    if (status == CompletionStatus.Loading) DeliveryLoadingMark(modifier = Modifier.size(20.dp), color = muted)
                     else Text(if (status == CompletionStatus.Failed) w("连接暂时不可用。") else if (kind == GroupChat.Kind.Issue) w("没有事项") else w("还没有技能"),
                         fontSize = 14.sp, color = muted)
                 }

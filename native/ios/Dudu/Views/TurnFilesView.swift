@@ -5,7 +5,8 @@ import UIKit
 #if DEBUG && targetEnvironment(simulator)
 struct SimulatorFileBrowserReview: View {
     let delivered: Bool
-    @State private var changes: ConversationChanges? = ConversationParityFixture.changes
+    @State private var changes: ConversationChanges? = ProcessInfo.processInfo.arguments.contains("-dudu-review-changes-failure")
+        ? nil : ConversationParityFixture.changes
 
     var body: some View {
         if delivered { DeliveredFilesBrowser(files: ConversationParityFixture.presentedFiles) }
@@ -160,7 +161,7 @@ private struct DeliveredFileRow: View {
         } label: {
             HStack(spacing: 12) {
                 if preview.loadingID == file.id {
-                    ProgressView().controlSize(.small).frame(width: 22)
+                    DuduLoadingRing(size: 16).frame(width: 22)
                 } else {
                     DuduIcon(.file, size: 22).accessibilityHidden(true)
                 }
@@ -196,6 +197,9 @@ private struct DeliveredFilesBrowser: View {
     let files: [DeliveredFile]
     @State private var query = ""
     @State private var preview = TurnFilePreview()
+    #if DEBUG && targetEnvironment(simulator)
+    @Environment(\.conversationAccess) private var reviewAccess
+    #endif
 
     var body: some View {
         let names = TurnFileCollection.displayNames(files)
@@ -218,6 +222,14 @@ private struct DeliveredFilesBrowser: View {
         }
         .foregroundStyle(DuduStyle.chatSecondary)
         .modifier(FileBrowserPresentation(rowCount: matching.count))
+        #if DEBUG && targetEnvironment(simulator)
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-dudu-ui-review"),
+                  ProcessInfo.processInfo.arguments.contains("-dudu-review-file-preview"),
+                  let file = files.first, let reviewAccess else { return }
+            preview.open(file, access: reviewAccess)
+        }
+        #endif
     }
 }
 
@@ -228,6 +240,8 @@ private struct ChangedFilesBrowser: View {
     @State private var query = ""
     @State private var failure: String?
     @State private var requestID: UUID?
+    @State private var retryRevision = 0
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let matching = changes.map { TurnFileCollection.matchingChanges($0.files, query: query) } ?? []
@@ -259,18 +273,20 @@ private struct ChangedFilesBrowser: View {
                             Button(L10n.text("复制路径")) { UIPasteboard.general.string = file.path }
                         }
                     }
-                } else if let failure {
-                    ConversationFailureView(message: failure) { Task { await loadChanges() } }
+                } else if failure != nil {
+                    ConversationFailureView { retryRevision += 1 }
                         .listRowBackground(Color.clear)
                 } else {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
+                    Color.clear
                         .listRowBackground(Color.clear)
                 }
             }
             .listStyle(.plain)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L10n.text("搜索文件"))
             .searchPresentationToolbarBehavior(.avoidHidingContent)
+            .overlay {
+                if changes == nil && failure == nil { DuduLoadingRing() }
+            }
             .navigationTitle(changes.map { L10n.plural("已编辑 \($0.total) 个文件") } ?? L10n.text("已编辑文件"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { FileBrowserClose() }
@@ -279,7 +295,10 @@ private struct ChangedFilesBrowser: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(28)
-        .task(id: access?.connected) { await loadChanges() }
+        .task(id: "\(access?.connected == true)/\(retryRevision)/\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            await loadChanges()
+        }
     }
 
     @MainActor private func loadChanges() async {
@@ -336,6 +355,7 @@ private struct FileBrowserClose: ToolbarContent {
     var failure: String?
     private var task: Task<Void, Never>?
     private var requestID: UUID?
+    private var retryAction: (() -> Void)?
 
     func open(_ file: DeliveredFile, access: ConversationAccess) {
         guard access.connected, loadingID == nil else { return }
@@ -343,14 +363,17 @@ private struct FileBrowserClose: ToolbarContent {
         requestID = id
         loadingID = file.id
         failure = nil
+        retryAction = { [weak self] in self?.open(file, access: access) }
         task = Task {
             defer {
                 if requestID == id { loadingID = nil; task = nil }
             }
             do {
-                let payload: ConversationFilePayload = try await access.read("session.file", file.parameters)
-                try Task.checkCancellation()
-                let fileURL = try await ConversationFileStorage.shared.write(payload)
+                let fileURL = try await ReadRecovery.read(while: { access.isCurrent() && requestID == id }) {
+                    let payload: ConversationFilePayload = try await access.read("session.file", file.parameters)
+                    try Task.checkCancellation()
+                    return try await ConversationFileStorage.shared.write(payload)
+                }
                 guard !Task.isCancelled, requestID == id else {
                     await ConversationFileStorage.shared.remove(fileURL)
                     return
@@ -363,11 +386,14 @@ private struct FileBrowserClose: ToolbarContent {
         }
     }
 
+    func retry() { retryAction?() }
+
     func cancelPending() {
         task?.cancel()
         task = nil
         requestID = nil
         loadingID = nil
+        retryAction = nil
     }
 }
 
@@ -377,7 +403,7 @@ private struct TurnFilePreviewPresentation: ViewModifier {
     func body(content: Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             content
-            if let failure = preview.failure { ConversationFailureView(message: failure) }
+            if preview.failure != nil { ConversationFailureView { preview.retry() } }
         }
         .quickLookPreview($preview.url)
         .onChange(of: preview.url) { old, new in

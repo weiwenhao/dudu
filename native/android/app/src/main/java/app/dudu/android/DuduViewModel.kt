@@ -9,6 +9,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -563,6 +565,20 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun request(method: String, params: JSONObject = json(), timeoutSeconds: Long? = null) =
         value(method, params, timeoutSeconds) as? JSONObject ?: throw ApiFailure("PROTOCOL_ERROR")
 
+    /** Passive reads keep retrying for the same computer until their screen stops them. */
+    suspend fun read(method: String, params: JSONObject = json(), onRetry: () -> Unit = {}): JSONObject {
+        val computer = state.value.computerId
+        return retryConnectionRead(isCurrent = { computer == state.value.computerId }, onRetry = onRetry) {
+            try {
+                request(method, params)
+            } catch (error: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (computer != state.value.computerId) throw error
+                throw ApiFailure("DISCONNECTED")
+            }
+        }
+    }
+
     /** Which connection a page was opened on: a page of DSH kept for later is no use once the computer has been reached again (`EmbeddedPagePool`). */
     val connectionRevision: Int get() = generation
 
@@ -608,23 +624,25 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
      */
     suspend fun settingsPage(section: String, target: String?, words: SettingsWords): JSONObject {
         val params = json("section" to section).apply { target?.let { put("target", it) } }
-        val current = generation
-        if (settingsData?.takeIf { it.first == current }?.second != false) {
-            try {
-                val values = request("settings.data", params).getJSONObject("data")
-                if (settingsData?.first != current) DuduLog.record("settings.layout", state = "app")
-                settingsData = current to true
-                // Values that are not what a page is made of are the plugin's mistake, not a lost connection.
-                return withContext(Dispatchers.Default) {
-                    try { SettingsPages.page(section, target, values, words) } catch (_: org.json.JSONException) { throw ApiFailure("PROTOCOL_ERROR") }
+        val computer = state.value.computerId
+        return retryConnectionRead(isCurrent = { computer == state.value.computerId }) {
+            val current = generation
+            if (settingsData?.takeIf { it.first == current }?.second != false) {
+                try {
+                    val values = request("settings.data", params).getJSONObject("data")
+                    if (settingsData?.first != current) DuduLog.record("settings.layout", state = "app")
+                    settingsData = current to true
+                    return@retryConnectionRead withContext(Dispatchers.Default) {
+                        try { SettingsPages.page(section, target, values, words) } catch (_: org.json.JSONException) { throw ApiFailure("PROTOCOL_ERROR") }
+                    }
+                } catch (error: ApiFailure) {
+                    if (!isUnsupportedMethod(error.code)) throw error
+                    DuduLog.record("settings.layout", state = "computer")
+                    settingsData = current to false
                 }
-            } catch (error: ApiFailure) {
-                if (!isUnsupportedMethod(error.code)) throw error
-                DuduLog.record("settings.layout", state = "computer")
-                settingsData = current to false
             }
+            request("settings.page", params).getJSONObject("page")
         }
-        return request("settings.page", params).getJSONObject("page")
     }
 
     /**
@@ -635,7 +653,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun attachment(method: String, params: JSONObject): JSONObject {
         val key = "$method:$params"
         attachmentCache[key]?.let { return it }
-        val result = request(method, params)
+        val result = read(method, params)
         // Pictures are small, but a delivered file read for its preview can be tens of MB: the cache holds at most 40 answers and 48 MB of data, and none over 8 MB.
         val bytes = result.optString("dataBase64", result.optString("data")).length.toLong()
         if (bytes > 8L * 1024 * 1024) return result

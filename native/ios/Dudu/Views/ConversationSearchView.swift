@@ -43,11 +43,7 @@ struct ConversationSearchView: View {
                     ForEach(search.results) { hit in
                         resultRow(hit)
                     }
-                    if search.isLoading {
-                        ProgressView()
-                            .tint(DuduStyle.muted)
-                            .padding(24)
-                    } else if !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    if !search.isLoading, !search.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                               search.results.isEmpty, search.error == nil {
                         Text(L10n.text("没有匹配的会话"))
                             .font(.system(size: 13))
@@ -57,6 +53,9 @@ struct ConversationSearchView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .overlay {
+                if search.isLoading && search.results.isEmpty { DuduLoadingRing() }
+            }
         }
         .background(Color.white.ignoresSafeArea())
         .accessibilityElement(children: .contain)

@@ -1,13 +1,15 @@
 import SwiftUI
 
 struct ListLoadFailure: View {
-    let message: String
+    var message: String? = nil
     let retryIdentifier: String
     let onRetry: () -> Void
 
     var body: some View {
         VStack(spacing: 14) {
-            Text(message).font(.system(size: 15)).foregroundStyle(DuduStyle.muted)
+            if let message, !message.isEmpty {
+                Text(message).font(.system(size: 15)).foregroundStyle(DuduStyle.muted)
+            }
             Button(action: onRetry) {
                 Text(L10n.text("重试"))
                     .font(.system(size: 15, weight: .medium))
@@ -191,7 +193,7 @@ struct BoardRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Group {
                     if busy {
-                        ProgressView().controlSize(.small).tint(DuduStyle.muted)
+                        DuduLoadingRing(size: 16)
                     } else {
                         Text(relativeTime(issue.updatedAt))
                             .font(.system(size: 10))

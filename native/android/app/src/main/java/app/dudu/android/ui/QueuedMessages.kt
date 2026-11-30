@@ -8,7 +8,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -113,7 +112,7 @@ private fun QueueAction(icon: Int, label: String, size: Int, tint: Color, enable
         if (waiting) { delay(150); spinning = true }
     }
     Box(Modifier.size(44.dp).clickable(enabled = enabled, role = Role.Button, onClick = action), contentAlignment = Alignment.Center) {
-        if (spinning) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = tint)
+        if (spinning) DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = tint)
         else Box(Modifier.alpha(if (dim) .35f else 1f)) { Glyph(icon, label, size, tint) }
     }
 }

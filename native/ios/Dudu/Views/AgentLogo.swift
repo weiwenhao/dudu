@@ -122,7 +122,7 @@ struct ConversationAvatarStatus: ViewModifier {
     }
 }
 
-private struct AgentWorkingRing: View {
+struct AgentWorkingRing: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.conversationIsCovered) private var covered
     @Environment(\.scenePhase) private var scenePhase

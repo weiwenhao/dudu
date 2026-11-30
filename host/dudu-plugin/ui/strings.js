@@ -162,6 +162,7 @@ const en = {
     tabs: { todo: 'To handle', done: 'Handled' },
     empty: 'Nothing here', loadFailed: 'Could not load the information',
     shareSession: 'Forward', restore: 'Restore', // Forward: the owner's word (2026-11-18, "我们不应该叫分享了，我们也改成叫转发吧"; it was Share to session); the English is mine
+    forwardTo: 'Forward to', forwardNote: 'Add a note',
     markDone: 'Handled', remove: 'Delete', // NEW (2026-11-07): the owner's buttons 已处理 and 删除 ("collected information is often wrong"); the English names are mine
     complete: 'Fill in context', // NEW (2026-11-11): 补全上下文, the owner's own phrase ("让收集信息对应的会话去继续补全这一条信息的上下文"); the English name is mine
     toast: { restored: 'Restored', done: 'Handled', deleted: 'Deleted', sharedSession: (ref) => `Forwarded to ${ref}` }, // NEW: sharedSession (the phone's "已转发到 {0}"), done, deleted
@@ -539,6 +540,7 @@ const zh = {
     tabs: { todo: '待处理', done: '已处理' },
     empty: '没有信息', loadFailed: '信息没能加载',
     shareSession: '转发', restore: '恢复', // 转发：主人的原话（2026-11-18：“我们不应该叫分享了，我们也改成叫转发吧”；原来是分享到会话）
+    forwardTo: '转发给', forwardNote: '留言', // 三端转发留言设计已确认。
     markDone: '已处理', remove: '删除', // 主人的原话（2026-11-07）：“收集器增加删除和已处理按钮”
     complete: '补全上下文', // NEW（2026-11-11）：主人的原话“让收集信息对应的会话去继续补全这一条信息的上下文”
     toast: { restored: '已恢复', done: '已处理', deleted: '已删除', sharedSession: (ref) => `已转发到 ${ref}` }, // sharedSession：手机的“已转发到 {0}”；done 用主人的“已处理”，deleted：新写的

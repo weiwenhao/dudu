@@ -86,13 +86,17 @@ test('Dudu inbox forwarding uses the UI service, preserves provenance and handle
   const { issues, call, execute, ingest, accept, deliveries } = world(t);
   const record = ingest('source-message-247', { text: '请核对线上故障', context: [{ from: 'Bob', text: '刚刚发布过' }] });
   const issue = issues.add({ title: '排查', agent: 'claude', session: 'dsh:work', project: { name: 'App', path: '/work/app' } }).issue;
-  const share = { id: record.ref, issue: issue.id, to: 'session' };
+  const note = '排查后把原因发回来。';
+  const share = { id: record.ref, issue: issue.id, to: 'session', note };
+  const operation = await call('dudu_capabilities', { operation: 'inbox/share' });
+  assert.equal(operation.parameters.properties.note.type, 'string');
   assert.equal((await call('inbox_share', share)).outcome, 'error');
   assert.equal(issues.inbox.get(record.id).record.issueId, null, 'a rejected send never moves the record');
   assert.equal((await call('inbox_list', {})).items.length, 1);
   accept();
   assert.equal((await execute('inbox/share', share)).outcome, 'success');
   const sent = deliveries.at(-1);
+  assert.ok(sent[1].startsWith(`${note}\n\n`));
   assert.match(sent[1], new RegExp(record.ref));
   assert.match(sent[1], /source-message-247/);
   assert.match(sent[1], /https:\/\/source\.test\/thread/);

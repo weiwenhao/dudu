@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ExternalLink, LoaderCircle, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
 import { Button } from '../components/button.jsx';
 import { MenuIcon } from '../components/menu-icon.jsx';
@@ -8,6 +8,7 @@ import { when } from '../issues/activity.js';
 import { StatusIcon } from '../issues/icons.jsx';
 import { T } from '../strings.js';
 import { ConversationPicker, issueRef } from './ConversationPicker.jsx';
+import { ForwardDialog } from './ForwardDialog.jsx';
 
 const IssueMark = ({ issue }) => <span className="inline-flex items-center gap-1.5 align-bottom"><StatusIcon status={issue.status} />{issueRef(issue)}</span>;
 
@@ -56,6 +57,9 @@ export function RecordDialog({ card, tab, request, actions, marking, completing,
   const [detail, setDetail] = useState(null);
   const [failed, setFailed] = useState(false);
   const [pickingSession, setPickingSession] = useState(false);
+  const [forwarding, setForwarding] = useState(null);
+  const forwardButton = useRef(null);
+  const confirming = useRef(false);
   const { follow } = actions;
   useEffect(() => {
     let live = true;
@@ -122,16 +126,25 @@ export function RecordDialog({ card, tab, request, actions, marking, completing,
         {tab !== 'done' && <>
           <Button variant="outline" disabled={marking} onClick={markThen(actions.done)}>{T.collector.markDone}</Button>
           <Popover open={pickingSession} onOpenChange={setPickingSession}>
-            <PopoverTrigger asChild><Button variant="outline">{T.collector.shareSession}<ChevronDown className="text-muted-foreground" /></Button></PopoverTrigger>
+            <PopoverTrigger asChild><Button ref={forwardButton} variant="outline">{T.collector.shareSession}<ChevronDown className="text-muted-foreground" /></Button></PopoverTrigger>
             <PopoverContent side="top" align="end" className="w-80" aria-label={T.collector.shareSession}
+              onCloseAutoFocus={(event) => {
+                if (confirming.current) event.preventDefault();
+                confirming.current = false;
+              }}
               onKeyDown={(event) => { if (event.target.closest('[cmdk-root]') && !['Escape', 'ArrowLeft', 'Tab'].includes(event.key)) event.stopPropagation(); }}>
-              <ConversationPicker request={request} onSelect={(issue) => { setPickingSession(false); then(actions.shareSession)(record, issue); }} />
+              <ConversationPicker request={request} onSelect={(issue) => {
+                confirming.current = true;
+                setPickingSession(false);
+                setForwarding({ records: [record], issue, returnFocus: forwardButton.current });
+              }} />
             </PopoverContent>
           </Popover>
           <Button onClick={() => { actions.makeIssue(record, detail?.draft); onClose(); }}>{T.newIssue.title}</Button>
         </>}
         {tab === 'done' && record.issue && <Button onClick={then(() => actions.openIssue(record))}>{T.widgets.sessions.openIssue}</Button>}
       </div>
+      {forwarding && <ForwardDialog {...forwarding} onForward={actions.shareSession} onClose={() => setForwarding(null)} onSent={onClose} />}
     </DialogContent>
   </Dialog>;
 }

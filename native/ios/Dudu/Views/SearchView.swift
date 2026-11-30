@@ -17,6 +17,7 @@ struct SearchView: View {
     @ObservedObject var collector: CollectorModel
     @ObservedObject var tasks: TasksModel
     @ObservedObject var store: DuduStore
+    var isActive = true
     let onClose: () -> Void
     let onOpenConversation: (BoardConversation) -> Void
     /// A record that went to an issue, or a task, opens a conversation: the page is left first.
@@ -28,6 +29,12 @@ struct SearchView: View {
     @State private var openedTask: ScheduledTask?
     @State private var filtering: SearchFilterField?
     @State private var opened: [String: Double] = [:]
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct Reading: Equatable {
+        let request: SearchModel.RequestKey?
+        let active: Bool
+    }
 
     private var boardRows: [BoardConversation] { board.conversationsByTab[.all] ?? [] }
 
@@ -57,7 +64,11 @@ struct SearchView: View {
             opened = SearchMemory.shared.opened(for: store.activeComputer?.id)
             if model.query.isEmpty { isFocused = true }
         }
-        .task(id: model.wantedRequest(computerID: store.activeComputer?.id, revision: store.connectionRevision)) {
+        .task(id: Reading(
+            request: model.wantedRequest(computerID: store.activeComputer?.id, revision: store.connectionRevision),
+            active: isActive && scenePhase == .active
+        )) {
+            guard isActive, scenePhase == .active else { return }
             await model.load(using: store)
         }
     }
@@ -199,6 +210,8 @@ struct SearchView: View {
             home
         } else if model.showsHint, let scope = model.scope {
             emptyState(scope.hint)
+        } else if model.isAwaiting(model.wantedRequest(computerID: store.activeComputer?.id, revision: store.connectionRevision)) {
+            DuduLoadingRing().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             results
         }
@@ -331,33 +344,22 @@ struct SearchView: View {
     }
 
     private func failureRow(_ text: String) -> some View {
-        HStack(spacing: 12) {
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(DuduStyle.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button { model.retry(); isFocused = false } label: {
-                DuduIcon(.reconnect, size: 16)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(DuduQuietPressStyle())
-            .accessibilityLabel(L10n.text("重试"))
-            .accessibilityIdentifier("search.retry")
+        ListLoadFailure(
+            message: text == L10n.text("请更新电脑端的 Dudu 插件") ? text : nil,
+            retryIdentifier: "search.retry"
+        ) {
+            model.retry()
+            isFocused = false
         }
         .padding(.horizontal, 24)
-        .padding(.top, 12)
+        .padding(.top, 80)
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
     /// No rows: either the answer to these words is on its way (a spinner under the pills) or it found nothing (the empty line). Never a blank page.
     @ViewBuilder private func noRows(_ empty: Bool) -> some View {
         if empty {
-            if model.isAwaiting(model.wantedRequest(computerID: store.activeComputer?.id, revision: store.connectionRevision)) {
-                ProgressView().tint(DuduStyle.muted).frame(maxWidth: .infinity).padding(24)
-            } else {
-                emptyState(L10n.text("没有匹配的内容"))
-            }
+            emptyState(L10n.text("没有匹配的内容"))
         }
     }
 

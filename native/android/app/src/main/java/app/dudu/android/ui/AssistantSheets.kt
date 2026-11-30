@@ -102,7 +102,8 @@ fun AssistantQuickSheet(kind: String, state: UiState, model: DuduViewModel, dism
 
 /**
  * 待办: the issues waiting for the owner, in one white card with a hairline between them (the iPhone's `AssistantTodoSheet`). Read when it opens, when the computer connects again and when the app comes
- * back to the front; the first reading shows a spinner, the next page comes by itself at the end, and a failure is said under the list in red. `leave` is the quick sheet's way to a conversation.
+ * back to the front; only the first reading shows a spinner, and later reads retry silently with the current result retained. The next page comes by itself at the end.
+ * `leave` is the quick sheet's way to a conversation.
  */
 @Composable
 fun AssistantTodos(state: UiState, model: DuduViewModel, back: () -> Unit = model::backRoute,
@@ -112,6 +113,7 @@ fun AssistantTodos(state: UiState, model: DuduViewModel, back: () -> Unit = mode
     var rows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var cursor by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var hasLoaded by remember { mutableStateOf(false) }
     var reading by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
@@ -124,17 +126,18 @@ fun AssistantTodos(state: UiState, model: DuduViewModel, back: () -> Unit = mode
     /** The first page again (`more`: the next one), as the iPhone's `AssistantTodoModel.refresh`. */
     suspend fun read(more: Boolean = false) {
         if (reading || more && cursor == null) return
-        if (!state.connected) { loading = false; failure = "CONNECTION_FAILED"; return }
+        if (!state.connected) { loading = !hasLoaded; failure = null; return }
         reading = true
-        if (!more) loading = rows.isEmpty()
+        if (!more) loading = !hasLoaded
         failure = null
         try {
             val params = json("sessionId" to sessionId)
             if (more) cursor?.let { params.put("cursor", it) }
-            val result = model.request("assistant.todos", params)
+            val result = model.read("assistant.todos", params)
             rows = (if (more) rows + result.rows("rows") else result.rows("rows")).distinctBy { it.getLong("id") }
             total = result.optInt("total", rows.size)
             cursor = result.nullableString("nextCursor")
+            hasLoaded = true
         } catch (error: Exception) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             DuduLog.failure("assistant.todos.fail", error)
@@ -154,9 +157,9 @@ fun AssistantTodos(state: UiState, model: DuduViewModel, back: () -> Unit = mode
     Page(w("待办"), back, count = total.takeIf { onCount != null && !loading }, top = {
         if (onCount == null) IconButton(onClick = { revision++ }) { Glyph(DuduGlyphs.completeContext, w("刷新")) }
     }) {
-        LazyColumn(Modifier.fillMaxSize().testTag("assistant-todos"), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
-            if (loading) item { ListLoading(Modifier.height(82.dp)) }
-            else if (rows.isEmpty() && failure == null) item {
+        if (loading) ListLoading(Modifier.fillMaxSize())
+        else LazyColumn(Modifier.fillMaxSize().testTag("assistant-todos"), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
+            if (rows.isEmpty() && failure == null) item {
                 Box(Modifier.fillMaxWidth().height(82.dp), contentAlignment = Alignment.Center) {
                     Text(w("没有事项"), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -172,12 +175,11 @@ fun AssistantTodos(state: UiState, model: DuduViewModel, back: () -> Unit = mode
             // The next page comes by itself when the end of the list is reached.
             if (!loading && cursor != null && rows.isNotEmpty()) item(key = "more-$cursor") {
                 LaunchedEffect(cursor) { read(more = true) }
-                ListLoading(Modifier.height(44.dp))
+                Spacer(Modifier.height(1.dp))
             }
-            failure?.let { code -> item {
-                Text(problemText(code), Modifier.fillMaxWidth().padding(horizontal = 34.dp, vertical = 14.dp), fontSize = 14.sp,
-                    color = Color(0xFFEC1313))
-            } }
+            if (failure != null) item {
+                ListFailure("", Modifier.padding(vertical = 14.dp)) { revision++ }
+            }
         }
     }
 }

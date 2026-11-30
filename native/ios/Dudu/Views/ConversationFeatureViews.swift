@@ -4,17 +4,26 @@ import UIKit
 struct ConversationAccess {
     let target: DraftTarget
     let connected: Bool
+    var isCurrent: @MainActor () -> Bool
     var request: @MainActor (String, [String: JSONValue]) async throws -> JSONValue
     var loadImage: @MainActor (TranscriptAttachment, DraftTarget, Bool) async -> PreparedPhotoImage?
     var downloadVideo: @MainActor ([String: JSONValue]) async throws -> URL = { _ in throw DuduFailure.remote("UNSUPPORTED") }
 
     private static let json = DuduJSON()
 
-    func read<Value: Decodable & Sendable>(
+    @MainActor func read<Value: Decodable & Sendable>(
         _ method: String, _ parameters: [String: JSONValue] = [:], as type: Value.Type = Value.self
     ) async throws -> Value {
-        let value = try await request(method, parameters)
-        return try await Self.json.decode(type, from: value)
+        try await ReadRecovery.read(while: isCurrent) {
+            do {
+                let value = try await request(method, parameters)
+                return try await Self.json.decode(type, from: value)
+            }
+            catch DuduFailure.switchedComputer {
+                guard isCurrent() else { throw CancellationError() }
+                throw DuduFailure.disconnected
+            }
+        }
     }
 }
 
@@ -30,16 +39,18 @@ extension EnvironmentValues {
 }
 
 struct ConversationFailureView: View {
-    let message: String
+    var message: String? = nil
     var retry: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(message).foregroundStyle(DuduStyle.chatError).textSelection(.enabled)
-            if let retry { Button(L10n.text("重试"), action: retry) }
+        if let retry {
+            ListLoadFailure(message: message, retryIdentifier: "conversation.retry", onRetry: retry)
+        } else if let message {
+            Text(message)
+                .font(.system(size: 15))
+                .foregroundStyle(DuduStyle.muted)
+                .frame(maxWidth: .infinity)
         }
-        .font(.system(size: 14))
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -132,6 +143,11 @@ struct ConversationToolSheet: View {
     @State private var metadata = ""
     @State private var failure: String?
     @State private var loading = false
+    @State private var retryRevision = 0
+    @State private var requestedField: String?
+    @State private var requestedOffset = 0
+    @State private var loadID = UUID()
+    @Environment(\.scenePhase) private var scenePhase
 
     private var parameters: [String: JSONValue] {
         var values: [String: JSONValue] = ["callId": .string(call.id)]
@@ -157,16 +173,21 @@ struct ConversationToolSheet: View {
                             }
                         }
                     }
-                    if loading { ProgressView().frame(maxWidth: .infinity) }
-                    if let failure { ConversationFailureView(message: failure) { Task { await load() } } }
+                    if failure != nil { ConversationFailureView { retryRevision += 1 } }
                 }
                 .padding(20)
+            }
+            .overlay {
+                if loading && detail == nil { DuduLoadingRing() }
             }
             .navigationTitle(call.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.text("完成")) { dismiss() } } }
         }
-        .task { await load() }
+        .task(id: "\(access?.connected == true)/\(retryRevision)/\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            await load(field: requestedField, offset: requestedOffset)
+        }
     }
 
     private func textSection(_ title: String, text: String, page: ConversationTextPage, field: String) -> some View {
@@ -182,7 +203,11 @@ struct ConversationToolSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let offset = page.nextOffset {
-                Button(L10n.text("加载更多")) { Task { await load(field: field, offset: offset) } }
+                Button(L10n.text("加载更多")) {
+                    requestedField = field
+                    requestedOffset = offset
+                    retryRevision += 1
+                }
                     .disabled(loading)
                     .accessibilityIdentifier("tool.more.\(field)")
             }
@@ -190,15 +215,18 @@ struct ConversationToolSheet: View {
     }
 
     @MainActor private func load(field: String? = nil, offset: Int = 0) async {
-        guard let access, !loading else { return }
+        guard let access else { return }
+        let id = UUID()
+        loadID = id
         loading = true
         failure = nil
-        defer { loading = false }
+        defer { if loadID == id { loading = false } }
         do {
             var params = parameters
             if let field { params["\(field)Offset"] = .number(Double(offset)) }
             let result: ConversationToolDetail = try await access.read("session.tool", params)
             try Task.checkCancellation()
+            guard loadID == id else { return }
             if field == nil {
                 detail = result
                 input = result.input.text
@@ -214,8 +242,12 @@ struct ConversationToolSheet: View {
                 metadata += result.metadata.text
                 detail?.metadata = result.metadata
             }
+            requestedField = nil
+            requestedOffset = 0
         } catch is CancellationError {
-        } catch { failure = error.localizedDescription }
+        } catch {
+            if loadID == id, !Task.isCancelled { failure = error.localizedDescription }
+        }
     }
 }
 
@@ -270,6 +302,9 @@ struct ConversationDiffContent: View {
     @State private var layout: ConversationDiffLayout?
     @State private var failure: String?
     @State private var loading = false
+    @State private var retryRevision = 0
+    @State private var loadID = UUID()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         GeometryReader { viewport in
@@ -282,6 +317,9 @@ struct ConversationDiffContent: View {
             .defaultScrollAnchor(.topLeading, for: .initialOffset)
             .defaultScrollAnchor(.topLeading, for: .alignment)
             .accessibilityIdentifier("changes.diff")
+            .overlay {
+                if loading && diff == nil { DuduLoadingRing() }
+            }
         }
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
@@ -291,7 +329,10 @@ struct ConversationDiffContent: View {
                 .accessibilityIdentifier("changes.diff.close")
             }
         }
-        .task { await load() }
+        .task(id: "\(access?.connected == true)/\(retryRevision)/\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            await load()
+        }
     }
 
     private var diffContent: some View {
@@ -311,8 +352,7 @@ struct ConversationDiffContent: View {
                     if diff.hunks?.isEmpty == true { Text(L10n.text("两侧内容相同")).padding() }
                 }
             }
-            if loading { ProgressView().padding() }
-            if let failure { ConversationFailureView(message: failure) { Task { await load() } }.padding() }
+            if failure != nil { ConversationFailureView { retryRevision += 1 }.padding() }
         }
         .font(.system(size: 12, design: .monospaced))
         .textSelection(.enabled)
@@ -345,19 +385,22 @@ struct ConversationDiffContent: View {
     }
 
     @MainActor private func load() async {
-        guard let access, !loading else { return }
+        guard let access else { return }
+        let id = UUID()
+        loadID = id
         loading = true
         failure = nil
-        defer { loading = false }
+        defer { if loadID == id { loading = false } }
         do {
             let result: ConversationDiff = try await access.read("session.diff", ["seq": .number(seq), "index": .number(Double(index))])
             let prepared = await Task.detached(priority: .userInitiated) { ConversationDiffLayout(result) }.value
             try Task.checkCancellation()
+            guard loadID == id else { return }
             diff = result
             layout = prepared
         } catch is CancellationError {
         } catch {
-            if !Task.isCancelled { failure = error.localizedDescription }
+            if loadID == id, !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 }

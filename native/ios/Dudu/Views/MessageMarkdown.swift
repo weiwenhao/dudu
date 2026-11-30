@@ -60,7 +60,7 @@ struct MessageMarkdown: View {
                     .markdownImageProvider(MessageImageProvider(sequence: sourceSequence, waitsForSourceSequence: waitsForSourceSequence))
                     .markdownInlineImageProvider(MessageInlineImageProvider(sequence: sourceSequence, access: access))
             } else {
-                ProgressView()
+                DuduLoadingRing()
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

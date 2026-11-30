@@ -43,10 +43,7 @@ struct LibraryEntriesView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 if isLoading && entries.isEmpty {
-                    ProgressView()
-                        .tint(DuduStyle.muted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 56)
+                    Color.clear
                 } else if entries.isEmpty, let error {
                     VStack(spacing: 12) {
                         Text(error)
@@ -81,6 +78,9 @@ struct LibraryEntriesView: View {
             .padding(.bottom, 28)
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
+        }
+        .overlay {
+            if isLoading && entries.isEmpty { DuduLoadingRing() }
         }
         .background(Color.white)
     }

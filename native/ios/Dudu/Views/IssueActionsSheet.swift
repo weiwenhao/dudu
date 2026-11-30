@@ -104,8 +104,7 @@ struct IssueActionsSheet: View {
         .disabled(saving)
         .overlay {
             if saving {
-                ProgressView()
-                    .tint(DuduStyle.ink)
+                DuduLoadingRing(color: DuduStyle.ink)
                     .padding(20)
                     .duduGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
@@ -137,7 +136,7 @@ struct IssueActionsSheet: View {
                 if loadFailed {
                     Text(L10n.text("事项没能加载")).font(.system(size: 14)).foregroundStyle(DuduStyle.muted).padding(16)
                     Button(L10n.text("重试")) { Task { await load() } }.padding(16)
-                } else { ProgressView().tint(DuduStyle.muted).padding(24) }
+                } else { DuduLoadingRing().padding(24) }
             }
         } else if let action {
             choices(action)

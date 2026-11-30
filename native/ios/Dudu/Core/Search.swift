@@ -413,8 +413,14 @@ final class SearchModel: ObservableObject {
         loaded = nil
     }
 
-    /// Whether the answer to `key` (what `wantedRequest` says the page wants now) is still to come: the page says so with a spinner, never with nothing.
-    func isAwaiting(_ key: RequestKey?) -> Bool { key != nil && failure == nil && answeredKey != key }
+    /// A cached answer to the same query stays visible while a new connection refreshes it.
+    func isAwaiting(_ key: RequestKey?) -> Bool {
+        guard let key, failure == nil else { return false }
+        guard answer != nil, var cached = answeredKey else { return true }
+        cached.revision = key.revision
+        cached.retry = key.retry
+        return cached != key
+    }
 
     /// The request the page is waiting for, or nil when it needs none (nothing to look for, or the conversations of a range with nothing typed, which the board already holds).
     func wantedRequest(computerID: String?, revision: Int) -> RequestKey? {
@@ -465,11 +471,16 @@ final class SearchModel: ObservableObject {
             var rounds = 0
             while !Task.isCancelled {
                 DuduLog.record("search.query", counts: ["payloadBytes": key.phrase.utf8.count])
-                let value = try await store.request("search.query", parameters(key))
-                let result = try await json.decode(SearchAnswer.self, from: value)
+                let result = try await ReadRecovery.read(while: {
+                    requestID == id && key.computerID == store.activeComputer?.id && key.revision == store.connectionRevision
+                }) {
+                    let value = try await store.request("search.query", parameters(key))
+                    let result = try await json.decode(SearchAnswer.self, from: value)
+                    guard result.outcome == "success" else { throw DuduFailure.protocolError }
+                    if result.failed(in: key.places) { throw DuduFailure.connectionFailed }
+                    return result
+                }
                 guard requestID == id, !Task.isCancelled else { return }
-                guard result.outcome == "success" else { throw DuduFailure.protocolError }
-                if result.failed(in: key.places) { throw DuduFailure.connectionFailed }
                 answer = result
                 answeredKey = key
                 isLoading = false

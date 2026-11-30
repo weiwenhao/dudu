@@ -7,6 +7,7 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
@@ -80,9 +81,9 @@ internal fun WorkingMark(size: Dp, color: Color = MaterialTheme.colorScheme.onSu
 
 /** LoadingRing.swift: the approved thin arc and fading tail, used by connection and delivery. */
 @Composable
-internal fun DeliveryLoadingMark(size: Int = 22, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+internal fun DeliveryLoadingMark(size: Int = 22, color: Color = MaterialTheme.colorScheme.onSurfaceVariant, modifier: Modifier = Modifier) {
     val rotation = ringRotation()
-    Canvas(Modifier.size(size.dp).graphicsLayer { rotationZ = rotation.value }) {
+    Canvas(modifier.size(size.dp).progressSemantics().graphicsLayer { rotationZ = rotation.value }) {
         val unit = this.size.minDimension / 24
         val radius = 9 * unit
         val brush = Brush.sweepGradient(0f to color.copy(alpha = 0f), .08f to color.copy(alpha = 0f),

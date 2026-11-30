@@ -69,6 +69,20 @@ class Actions(private val scope: CoroutineScope) {
         }
     }
     fun refresh() { revision++ }
+
+    suspend fun read(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        error = null
+        try {
+            block()
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            this.error = (error as? ApiFailure)?.code ?: "PROTOCOL_ERROR"
+        } finally {
+            busy = false
+        }
+    }
 }
 
 @Composable
@@ -160,7 +174,7 @@ fun SheetHeader(title: String, dismiss: () -> Unit, enabled: Boolean = true,
 fun Page(title: String, back: () -> Unit, actions: Actions? = null,
     nested: Boolean = false, cancels: Boolean = false,
     background: Color = if (LocalSheet.current) LocalSheetColor.current else MaterialTheme.colorScheme.background, count: Int? = null,
-    close: (() -> Unit)? = null,
+    close: (() -> Unit)? = null, showsErrors: Boolean = true,
     top: @Composable RowScope.() -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     val sheet = LocalSheet.current
     val home = LocalHomePage.current.takeUnless { sheet }
@@ -208,7 +222,7 @@ fun Page(title: String, back: () -> Unit, actions: Actions? = null,
                 if (actions?.busy == true) LinearProgressIndicator(Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.secondary)
             }
-            actions?.error?.let { code ->
+            if (showsErrors) actions?.error?.let { code ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(problemText(code), Modifier.weight(1f).testTag("page-error"), color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
                     IconButton(onClick = { actions.error = null; actions.refresh() }, modifier = Modifier.testTag("page-retry")) {
@@ -407,11 +421,11 @@ fun PullRefresh(enabled: Boolean, refreshing: Boolean, refresh: () -> Unit, modi
     else Box(modifier, content = content)
 }
 
-/** A list that is being read the first time: the spinner in the middle, muted (the iPhone's `ProgressView` of the inbox, the tasks and the todo list). */
+/** A list's initial read uses the same centered, muted ring as the iPhone. */
 @Composable
 fun ListLoading(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        DeliveryLoadingMark(modifier = Modifier.size(22.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -422,9 +436,9 @@ fun ListLoading(modifier: Modifier = Modifier) {
 @Composable
 fun ListFailure(text: String, modifier: Modifier = Modifier, retry: (() -> Unit)? = null) {
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text(text, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (text.isNotEmpty()) Text(text, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (retry != null) {
-            Spacer(Modifier.height(14.dp))
+            if (text.isNotEmpty()) Spacer(Modifier.height(14.dp))
             Box(Modifier.height(44.dp).duduGlass(CircleShape, glass()).clip(CircleShape).clickable(role = Role.Button, onClick = retry)
                 .padding(horizontal = 20.dp).testTag("list-retry"), contentAlignment = Alignment.Center) {
                 Text(w("重试"), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
@@ -508,7 +522,7 @@ private fun BarCell(item: BarItem, modifier: Modifier) {
             .clickable(enabled = item.enabled && (item.menu != null || !item.busy), role = Role.Button) { if (item.menu != null) open = true else item.action() }
             .padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                if (item.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 1.5.dp, color = color)
+                if (item.busy) DeliveryLoadingMark(modifier = Modifier.size(20.dp), color = color)
                 else InboxGlyph(item.icon, 22, color)
             }
             Spacer(Modifier.height(4.dp))

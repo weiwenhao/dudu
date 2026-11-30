@@ -243,7 +243,7 @@ struct ConnectionGuideView: View {
             } label: {
                 HStack(spacing: 10) {
                     if isConnecting {
-                        ProgressView().controlSize(.small).tint(.white)
+                        DuduLoadingRing(size: 16, color: .white)
                             .frame(width: 21, height: 21)
                     } else {
                         DuduIcon(showsRetry ? .reconnect : .scan, size: 21)

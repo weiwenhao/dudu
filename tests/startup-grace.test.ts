@@ -11,7 +11,7 @@ test('an issue list that has never worked stays loading while the plugin starts,
   let reads = 0;
   let up = false;
   const request = async () => { reads++; if (!up) throw new Error('Not found'); return { outcome: 'success', conversations: [] }; };
-  const source = widgetReadStore(request, 'home/list', { tab: 'active' }, 5000);
+  const source = widgetReadStore(request, 'issues/list', { tab: 'active' }, 5000);
   const stop = source.subscribe(() => {});
   try {
     await source.refresh();
@@ -35,6 +35,55 @@ test('an issue list that has never worked stays loading while the plugin starts,
     await source.refresh();
     assert.equal(source.getSnapshot().status, 'ready');
   } finally { stop(); }
+});
+
+test('conversation lists use the backoff through one minute and restart it on manual retry', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const action of ['home/list', 'sessions/list']) {
+    const startedAt = Date.now();
+    const calls: number[] = [];
+    let ready = false;
+    const empty = action === 'home/list' ? { outcome: 'success', conversations: [] } : { sessions: [] };
+    const source = widgetReadStore(async () => {
+      calls.push(Date.now() - startedAt);
+      if (ready) return empty;
+      return action === 'home/list' ? { outcome: 'error' } : { sessions: [], unavailable: true };
+    }, action, {}, 5000);
+    const stop = source.subscribe(() => {});
+    try {
+      const opening = source.refresh();
+      await settle();
+      for (const delay of [1000, 2000, 4000, 4000, 8000, 16_000]) {
+        const previous = calls.length;
+        context.mock.timers.tick(delay - 1);
+        await settle();
+        assert.equal(calls.length, previous, `${action}: wait for the full backoff`);
+        context.mock.timers.tick(1);
+        await settle();
+        assert.equal(calls.length, previous + 1);
+        assert.equal(source.getSnapshot().status, 'loading');
+      }
+      assert.deepEqual(calls, [0, 1000, 3000, 7000, 11_000, 19_000, 35_000]);
+      context.mock.timers.tick(24_999);
+      await settle();
+      assert.equal(source.getSnapshot().status, 'loading');
+      context.mock.timers.tick(1);
+      await opening;
+      assert.equal(source.getSnapshot().status, 'error');
+      context.mock.timers.tick(5000);
+      await settle();
+      assert.equal(calls.length, 7, 'no more attempts after the deadline');
+
+      const retry = source.refresh();
+      assert.equal(source.getSnapshot().status, 'loading');
+      await settle();
+      ready = true;
+      context.mock.timers.tick(1000);
+      await retry;
+      assert.equal(source.getSnapshot().status, 'ready');
+      assert.deepEqual(source.getSnapshot().value, empty, 'a complete empty list is a valid answer');
+    } finally { stop(); }
+  }
 });
 
 test('a read other than the issue lists reports its first failure at once', async () => {

@@ -32,7 +32,7 @@ struct ComputerListView: View {
                         HStack(spacing: 12) {
                             Group {
                                 if store.status == .connecting {
-                                    ProgressView().controlSize(.small).tint(DuduStyle.muted)
+                                    DuduLoadingRing(size: 16)
                                 } else {
                                     DuduIcon(.reconnect).foregroundStyle(DuduStyle.ink)
                                 }

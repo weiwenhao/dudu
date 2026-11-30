@@ -231,9 +231,7 @@ struct SidebarView: View {
                     .lineLimit(1)
                 if item.target == .assistant, store.isOpeningAssistant {
                     Spacer(minLength: 0)
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(DuduStyle.muted)
+                    DuduLoadingRing(size: 16)
                         .frame(width: 20, height: 20)
                 } else if let count = itemCounts[item.id] {
                     Spacer(minLength: 0)
@@ -308,9 +306,7 @@ struct SidebarView: View {
 
             if store.isLoadingSessions && entries.isEmpty {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(DuduStyle.muted)
+                    DuduLoadingRing(size: 16)
                     Text(L10n.text("正在加载会话"))
                         .font(.system(size: 12))
                         .foregroundStyle(DuduStyle.muted)

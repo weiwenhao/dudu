@@ -12,10 +12,10 @@
 //            The owner's marks, on a record that has no issue: dealt with by themselves (listed under Handled, no issue needed), wrong (in no
 //            list; the row is kept, so the same message is not collected again). `restore` takes a mark off: a deleted record is back where it was, a
 //            handled one is waiting again.
-//   share    { id | ids, issue, to? }  to 'issue' (the default): adds the record to an open issue's activity as a note of the owner's.
+//   share    { id | ids, issue, to?, note? }  to 'issue' (the default): adds the record to an open issue's activity as a note of the owner's.
 //            to 'session': appends it to the session of that issue as a message to its agent, with where it came from, when and what was around it
 //            (the issue needs an agent and a session: the same checks and the same note in its activity as the owner's own message to the agent);
-//            several records go in one message. The records are then the issue's: they move to Handled.
+//            several records go in one message, preceded by the optional note. The records are then the issue's: they move to Handled.
 //   link     { id, issue }        the record became that issue (made by the page); the line saying where it came from is in the issue's brief
 //   complete { id }               the owner wants more of this record's context (the Collector's button): the session of the collector that brought it reads the conversation around it, in the
 //            background (ten seconds to a few minutes), and what it read goes into that record. -> { outcome: 'success', started: true } at once; `get` then says `completing` while it runs and
@@ -48,7 +48,8 @@ const KEEP_ERROR_MS = 10 * 60_000;
 
 const needs = (message, code) => ({ outcome: 'needs_clarification', ...(code ? { code } : {}), message });
 const MAX_IDS = 200;
-const MESSAGE_CHARS = 19_000; // what a message to a session may hold is 20,000
+const MESSAGE_LIMIT = INBOX_REQUESTS.share.properties.note.maxLength;
+const MESSAGE_CHARS = 19_000; // Budget for record text, with room for source headings.
 
 const pad = (n) => String(n).padStart(2, '0');
 /** A time as the message says it: the owner's local date and minute. */
@@ -81,8 +82,8 @@ export function snippetOf(text, title, words) {
  * and the messages around it; several are separated by a line. The text is cut to fit a message, each record getting its share.
  * `records` are whole records (inbox.get), `name` says which collector brought one.
  */
-export function sessionMessage(records, name) {
-  const share = Math.max(400, Math.floor(MESSAGE_CHARS / Math.max(1, records.length)) - 400);
+export function sessionMessage(records, name, budget = MESSAGE_CHARS) {
+  const share = Math.max(400, Math.floor(budget / Math.max(1, records.length)) - 400);
   return records.map((record) => {
     const head = [`收集到的信息：${record.ref ?? `r${record.id}`} · ${cut(record.title, 300)}`];
     if (record.from) head.push(`发送人：${cut(record.from, 100)}`);
@@ -243,12 +244,16 @@ export function createInboxApi({ issues, collectors = () => null, forward = null
   function share(body) {
     const to = body?.to ?? 'issue';
     if (!['issue', 'session'].includes(to)) return needs('Share to an issue or to a session.', 'invalid_target');
+    const { note } = body;
+    if (note !== undefined && (to !== 'session' || typeof note !== 'string' || note.length > MESSAGE_LIMIT)) {
+      return needs('A forwarding note must be text and accompany a message to a session.', 'invalid_message');
+    }
     const ids = idsOf(body);
     const records = ids.map((id) => one(id));
     if (!ids.length || records.some((record) => !record)) return needs('There is no record with that number.', 'unknown_record');
     const found = open(body.issue);
     if (found.problem) return found.problem;
-    return to === 'session' ? shareSession(records, found.issue) : shareIssue(records, found.issue);
+    return to === 'session' ? shareSession(records, found.issue, note?.trim() ?? '') : shareIssue(records, found.issue);
   }
 
   function shareIssue(records, issue) {
@@ -273,12 +278,15 @@ export function createInboxApi({ issues, collectors = () => null, forward = null
 
   // The owner's words to the agent of that issue, said through the same door as their own message to it: the issue must have an agent, a project and a
   // session, and the message is noted in its activity. Only a message that was delivered makes the records the issue's.
-  async function shareSession(records, issue) {
+  async function shareSession(records, issue, note) {
     if (!issue.agent || !issue.session) return needs('This issue has no session to share to.', 'no_session');
     if (!forward) return { outcome: 'error', code: 'delivery_failed', message: 'Sharing to a session is unavailable.' };
     const known = directory();
     const called = names(known);
-    const text = sessionMessage(records, (record) => called.get(record.connector) ?? record.connector);
+    const prefix = note ? `${note}\n\n` : '';
+    const budget = Math.min(MESSAGE_CHARS, MESSAGE_LIMIT - prefix.length);
+    const text = prefix + sessionMessage(records, (record) => called.get(record.connector) ?? record.connector, budget);
+    if (note && text.length > MESSAGE_LIMIT) return needs('The forwarding note and records exceed the session message limit.', 'invalid_message');
     let sent;
     try { sent = await forward(issue.id, text, { sourceRecords: records.map((record) => record.id) }); } catch { sent = null; }
     if (!sent || !['success', 'no_op'].includes(sent.outcome)) return { outcome: 'error', code: sent?.code ?? 'delivery_failed', message: 'The message could not be sent to the session.' };

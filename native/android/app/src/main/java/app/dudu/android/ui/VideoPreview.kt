@@ -15,7 +15,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -50,6 +49,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.dudu.android.DuduViewModel
 import app.dudu.android.data.ApiFailure
+import app.dudu.android.data.retryConnectionRead
 import app.dudu.android.data.DuduLog
 import app.dudu.android.data.json
 import app.dudu.android.data.nullableString
@@ -96,13 +96,14 @@ internal fun VideoThumbnail(video: PreparedVideo?, modifier: Modifier = Modifier
 internal fun ConversationVideoThumbnail(attachment: JSONObject, computer: String, sessionId: String, seq: Long?, connected: Boolean,
     model: DuduViewModel, pending: Boolean = false) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val id = attachment.nullableString("id")
     val key = id?.let { VideoKey(computer, sessionId, it) }
     var video by remember(key) { mutableStateOf<PreparedVideo?>(null) }
     var loading by remember(key) { mutableStateOf(false) }
     var failure by remember(key) { mutableStateOf<String?>(null) }
     var previewing by remember(key) { mutableStateOf(false) }
+    var retry by remember(key) { mutableIntStateOf(0) }
+    var opensWhenReady by remember(key) { mutableStateOf(false) }
     val attachmentSeq = if (attachment.has("seq") && !attachment.isNull("seq")) attachment.optLong("seq") else seq
     var request by remember(key) { mutableIntStateOf(0) }
     suspend fun load(open: Boolean) {
@@ -116,35 +117,37 @@ internal fun ConversationVideoThumbnail(attachment: JSONObject, computer: String
             else {
                 if (!connected || (attachmentSeq == null && !key.attachment.startsWith("queue:"))) return
                 val params = json("id" to sessionId, "attachmentId" to key.attachment).apply { attachmentSeq?.let { put("seq", it) } }
-                video = VideoPreviewStorage.store(context, key, attachment.optString("name")) { file -> model.downloadVideo(params, file) }
+                video = retryConnectionRead(isCurrent = { computer == model.state.value.computerId }) {
+                    VideoPreviewStorage.store(context, key, attachment.optString("name")) { file -> model.downloadVideo(params, file) }
+                }
                 DuduLog.record("video.download.complete")
             }
-            if (open && mine == request) previewing = true
+            if (open && mine == request) { previewing = true; opensWhenReady = false }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             DuduLog.failure("video.download.fail", error)
             if (mine == request) failure = (error as? ApiFailure)?.code ?: "UNREADABLE"
         } finally { if (mine == request) loading = false }
     }
-    LaunchedEffect(key, connected) { video = null; load(open = false) }
+    LaunchedEffect(key, connected, retry, model.connectionRevision) { load(open = opensWhenReady) }
     val shape = RoundedCornerShape(18.dp)
     val width = minOf(LocalConfiguration.current.screenWidthDp * .56f, 260f).dp
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box {
             Box(Modifier.width(width).aspectRatio(.8f).clip(shape)
-                .clickable(enabled = !loading && (video != null || connected), onClickLabel = attachment.optString("name")) {
-                    if (video != null) previewing = true else scope.launch { load(open = true) }
+                .clickable(enabled = video != null || !loading && connected, onClickLabel = attachment.optString("name")) {
+                    if (video != null) previewing = true else { opensWhenReady = true; retry++ }
                 }.testTag("chat-video"), contentAlignment = Alignment.Center) {
                 VideoThumbnail(video, Modifier.matchParentSize())
-                if (loading) Box(Modifier.size(44.dp).background(Color.Black.copy(alpha = .6f), CircleShape), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                if (loading && video == null) Box(Modifier.size(44.dp).background(Color.Black.copy(alpha = .6f), CircleShape), contentAlignment = Alignment.Center) {
+                    DeliveryLoadingMark(modifier = Modifier.size(20.dp), color = Color.White)
                 }
             }
             if (pending) Box(Modifier.align(Alignment.BottomStart).offset(x = (-25).dp, y = (-6).dp)) {
                 DeliveryLoadingMark(15, Color(0xFFA6CFE7))
             }
         }
-        failure?.let { Text(if (it == "UNREADABLE") w("无法读取这个文件") else problemText(it), fontSize = 14.sp, color = chatError()) }
+        if (failure != null) ListFailure("", Modifier.padding(vertical = 14.dp)) { opensWhenReady = true; retry++ }
     }
     if (previewing) video?.let { VideoFullScreenPreview(it.file) { previewing = false } }
 }

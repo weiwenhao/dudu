@@ -68,8 +68,8 @@ struct CollectorView: View {
             CollectorRecordSheet(record: record, tab: model.tab, model: model, board: board, store: store, onOpenIssue: onOpenIssue)
         }
         .sheet(item: $picking) { request in
-            ForwardPickerSheet(records: request.records, board: board, store: store) { issue in
-                await model.share(request.records, to: issue, using: store)
+            ForwardPickerSheet(records: request.records, board: board, store: store) { issue, note in
+                await model.share(request.records, to: issue, note: note, using: store)
             }
         }
         .sheet(item: $making) { draft in
@@ -115,6 +115,7 @@ struct CollectorView: View {
                 leading: model.isSelecting ? QuickSheetLeading(title: L10n.text("取消")) { model.stopSelecting() } : nil,
                 showsClose: !model.isSelecting,
                 active: sheet.record == nil,
+                loading: model.state == .loading,
                 scrollID: Binding(get: { sheet.scrollID }, set: { sheet.scrollID = $0 })
             ) {
                 if model.isSelecting {
@@ -154,8 +155,8 @@ struct CollectorView: View {
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     if model.hasMore {
-                        ProgressView()
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                        Color.clear
+                            .frame(height: 1)
                             .id(model.items.last?.id)
                             .onScrollVisibilityChange(threshold: 0.1) { visible in
                                 if visible { Task { await model.loadMore(using: store) } }
@@ -188,10 +189,13 @@ struct CollectorView: View {
     private var content: some View {
         switch model.state {
         case .loading:
-            ProgressView()
-                .tint(DuduStyle.muted)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityIdentifier("collector.loading")
+            if quickSheet == nil {
+                DuduLoadingRing()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("collector.loading")
+            } else {
+                Color.clear.frame(height: 82)
+            }
         case .failed:
             ListLoadFailure(message: L10n.text("信息没能加载"), retryIdentifier: "collector.retry") {
                 Task { await model.refresh(using: store) }
@@ -419,10 +423,7 @@ struct CollectorRow: View {
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 6) {
                     if completing {
-                        ProgressView()
-                            .controlSize(.small)
-                            .scaleEffect(0.7)
-                            .tint(DuduStyle.muted)
+                        DuduLoadingRing(size: 16).scaleEffect(0.7)
                             .frame(width: 14, height: 14)
                             .accessibilityHidden(true)
                     }
@@ -590,9 +591,7 @@ struct GlassActionBar: View {
         let color = (item.isDestructive ? DuduStyle.chatError : DuduStyle.ink).opacity(item.isDisabled ? 0.35 : 1)
         return VStack(spacing: 5) {
             if item.isBusy {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(DuduStyle.ink)
+                DuduLoadingRing(size: 16, color: DuduStyle.ink)
                     .frame(width: 22, height: 22)
             } else {
                 DuduInboxIcon(glyph: item.glyph, slot: 22)
@@ -840,8 +839,8 @@ struct CollectorRecordSheet: View {
         }) { destination in
             switch destination {
             case .forward:
-                ForwardPickerSheet(records: [record], board: board, store: store) { issue in
-                    let went = await model.share([record], to: issue, using: store)
+                ForwardPickerSheet(records: [record], board: board, store: store) { issue, note in
+                    let went = await model.share([record], to: issue, note: note, using: store)
                     if went { forwarded = true }
                     return went
                 }

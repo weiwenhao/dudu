@@ -114,6 +114,16 @@ class SearchModel(
 
     fun retry() = restart(debounce = false)
 
+    fun pause() {
+        job?.cancel()
+        job = null
+    }
+
+    fun resume() {
+        if (flow.value.shown == null || flow.value.loading || flow.value.failure != null) retry()
+        else refresh()
+    }
+
     /**
      * The page is in front again after a conversation was closed (the rows may have changed: a red dot, a time): the same words are asked again without a sign of it. There is no spinner and
      * what is on the page stays until the answer is here; an answer that could not be read, or a failure, leaves the page as it was. Nothing is asked when there is no answer to these words yet,
@@ -142,19 +152,22 @@ class SearchModel(
             return
         }
         val computer = connection()
-        if (!quiet) flow.update { it.copy(loading = true, failure = null) }
+        if (!quiet) flow.update { it.copy(loading = ui.shown == null, failure = null) }
         job = scope.launch {
             if (debounce) delay(DEBOUNCE_MS)
             val began = System.nanoTime()
             try {
                 while (true) {
-                    val raw = ask(key.params())
-                    // The computer refused the request (its own `outcome` and `code`): that is the page's failure, not an answer without rows.
-                    if (raw.optString("outcome", "success") != "success") throw ApiFailure(raw.optString("code").ifEmpty { "PROTOCOL_ERROR" })
-                    val answer = withContext(parsing) { SearchAnswer.parse(raw) }
+                    val answer = retryConnectionRead(isCurrent = { mine == revision && computer == connection() }) {
+                        val raw = ask(key.params())
+                        if (raw.optString("outcome", "success") != "success") throw ApiFailure(raw.optString("code").ifEmpty { "PROTOCOL_ERROR" })
+                        val parsed = withContext(parsing) { SearchAnswer.parse(raw) }
+                        if (parsed.failedEverywhere) throw ApiFailure("UPSTREAM_UNAVAILABLE")
+                        parsed
+                    }
                     if (mine != revision || computer != connection()) return@launch
                     // A silent read that finds nothing readable keeps what the page has.
-                    if (!(quiet && answer.failedEverywhere)) flow.update { it.copy(answer = answer, answered = key, loading = false, failure = if (answer.failedEverywhere) "UPSTREAM_UNAVAILABLE" else null) }
+                    flow.update { it.copy(answer = answer, answered = key, loading = false, failure = null) }
                     DuduLog.record("search.answer", method = "search.query", elapsedMs = (System.nanoTime() - began) / 1_000_000,
                         state = if (answer.failedEverywhere) "failed" else if (answer.indexing) "indexing" else "ready",
                         counts = mapOf("rowCount" to ((answer.sessions?.items?.size ?: 0) + (answer.inbox?.items?.size ?: 0) + (answer.tasks?.items?.size ?: 0)).toLong()))

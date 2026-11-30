@@ -112,6 +112,7 @@ fun SettingsScreen(route: Route, model: DuduViewModel) {
     }
     /** Read the page. A page that was read keeps what it shows when a later read fails; only a page never read says 配置加载失败. */
     suspend fun load() {
+        failed = false
         try {
             val notificationRevision = notifications.checkpoint()
             receive(model.settingsPage(section, target, words), notificationRevision)
@@ -157,9 +158,9 @@ fun SettingsScreen(route: Route, model: DuduViewModel) {
         if (button.optJSONObject("confirm") != null) confirmation = button
         else button.optJSONObject("act")?.let { perform(it, form = form) }
     }
-    // Read when the page opens and again once the computer is connected again; with no computer and nothing read, the page says it could not be read (a mark while one is being reached).
+    // A reconnect keeps the initial loading state until the values can be read again.
     LaunchedEffect(reads, ui.connected, ui.connectionInFlight) {
-        if (ui.connected) load() else if (page == null && !ui.connectionInFlight) failed = true
+        if (ui.connected) load() else if (page == null) failed = false
     }
     LaunchedEffect(page?.optDouble("poll", 0.0), lifecycle, ui.connected) {
         val seconds = page?.optDouble("poll", 0.0) ?: 0.0
@@ -225,10 +226,10 @@ fun SettingsScreen(route: Route, model: DuduViewModel) {
     BackHandler(enabled = busy) {}
     Page(page?.optString("title") ?: w(route.title), { if (!busy) model.backRoute() }, nested = true, background = settingsCanvas(), top = {
         if (save != null) TextButton(onClick = { activate(save, form = true) }, enabled = canSave, modifier = Modifier.testTag("settings-save")) {
-            if (busy || previewing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurface)
+            if (busy || previewing) DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onSurface)
             else Text(save.getString("title"), fontSize = 15.sp, fontWeight = FontWeight.Medium)
         } else if (busy) Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (additions.isNotEmpty() || environment != null) Box {
             IconButton(onClick = {
@@ -250,22 +251,10 @@ fun SettingsScreen(route: Route, model: DuduViewModel) {
             refreshing = true
             scope.launch { try { load() } finally { refreshing = false } }
         }, modifier = Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 10.dp, bottom = 40.dp)) {
-            // The page is drawn from what the computer sends: until it has, a mark, not a blank sheet (owner, 2026-11-21: "为什么设置打开是白屏").
-            if (page == null && !failed) item {
-                Box(Modifier.fillMaxWidth().padding(top = 80.dp), contentAlignment = Alignment.TopCenter) { DeliveryLoadingMark(22) }
-            }
+        if (page == null && !failed) ListLoading(Modifier.fillMaxSize())
+        else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 10.dp, bottom = 40.dp)) {
             if (page == null && failed) item {
-                Column(Modifier.fillMaxWidth().padding(top = 80.dp).testTag("settings-failed"), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text(w("配置加载失败"), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FilledTonalButton(onClick = { failed = false; reads++ }, shape = CircleShape,
-                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface),
-                        contentPadding = PaddingValues(horizontal = 20.dp), modifier = Modifier.heightIn(min = 44.dp)) {
-                        Text(stringResource(R.string.retry), fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
+                ListFailure(w("配置加载失败"), Modifier.padding(top = 80.dp).testTag("settings-failed")) { failed = false; reads++ }
             }
             sections.forEachIndexed { partIndex, part ->
                 // What 添加 opens is the bar's +, and the 环境变量 rows show only once one is added: a section left with nothing is not drawn (the iPhone's `contentSections`).
@@ -564,7 +553,7 @@ private fun DshSettingsScreen(state: UiState, model: DuduViewModel) {
                 }
                 if (rows.isEmpty() && !failed) SettingsCardRow(DuduGlyphs.settings, w("加载设置…"), tag = "settings-dsh-loading",
                     titleColor = MaterialTheme.colorScheme.onSurfaceVariant, trailing = {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     })
                 if (rows.isEmpty() && failed) SettingsCardRow(DuduGlyphs.reconnect, w("重试"), tag = "settings-dsh-retry",
                     trailing = { SettingsChevron() }) { attempt++ }

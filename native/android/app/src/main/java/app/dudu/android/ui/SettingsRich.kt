@@ -244,8 +244,7 @@ internal fun SettingsRowLabel(row: JSONObject, enabled: Boolean, bell: (@Composa
             val button = row.optJSONObject("button")
             val style = button?.nullableString("style")
             // Muse's word on the right of a connectors row (连接 / 重新登录) in the accent colour, or a spinner while a first connection goes on (2026-11-23).
-            if (button != null && style == "busy") androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (button != null && style == "busy") DeliveryLoadingMark(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             else if (button != null && style == "link" && capsule != null) Text(button.optString("title"),
                 Modifier.heightIn(min = 44.dp).clickable(enabled = enabled, role = Role.Button, onClick = capsule).padding(start = 8.dp).wrapContentHeight(),
                 fontSize = 16.sp, fontWeight = FontWeight.Medium, color = DuduStyle.blue)

@@ -319,9 +319,14 @@ final class SettingsPageModel: ObservableObject, Identifiable, Hashable {
         let readRevision = revision
         let readID = UUID()
         loadID = readID
+        if page == nil { state = .loading }
         defer { if loadID == readID { loadID = nil } }
         do {
-            let (next, origin) = try await read(using: store)
+            let (next, origin) = try await ReadRecovery.read(while: {
+                loadID == readID && computerID == store.activeComputer?.id && connection == store.connectionRevision
+            }) {
+                try await read(using: store)
+            }
             guard !Task.isCancelled, loadID == readID, revision == readRevision,
                   computerID == store.activeComputer?.id, connection == store.connectionRevision else { return }
             source = origin

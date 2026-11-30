@@ -179,7 +179,7 @@ private fun PairingButtons(busy: Boolean, showsRetry: Boolean, needsNewPairing: 
             colors = ButtonDefaults.buttonColors(containerColor = DuduStyle.blue, contentColor = Color.White,
                 disabledContainerColor = DuduStyle.blue, disabledContentColor = Color.White)) {
             if (busy) Box(Modifier.size(21.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = Color.White)
+                DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = Color.White)
             } else Glyph(if (showsRetry) DuduGlyphs.reconnect else DuduGlyphs.scan, size = 21, tint = Color.White)
             Spacer(Modifier.width(10.dp))
             Text(when {
@@ -249,7 +249,7 @@ fun AddComputerScreen(route: Route, state: UiState, model: DuduViewModel) {
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("connect"), shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = DuduStyle.blue, contentColor = Color.White)) {
                     if (busy) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                        DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = Color.White)
                         Spacer(Modifier.width(9.dp))
                     }
                     Text(w("连接"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

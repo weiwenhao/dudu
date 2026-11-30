@@ -45,6 +45,7 @@ import app.dudu.android.R
 import app.dudu.android.data.*
 import java.text.Collator
 import org.json.JSONObject
+import androidx.lifecycle.repeatOnLifecycle
 
 /**
  * Whether the page is the one in front. The search page stays composed under the conversation that was opened from it (so that its words, rows and place are there when that is closed, and the
@@ -100,7 +101,18 @@ fun SearchScreen(state: UiState, model: DuduViewModel) {
     val leave = { focus.clearFocus(); model.leaveSearch() }
     BackHandler(enabled = active, onBack = leave)
     // In front again after a conversation was closed: the rows may have changed (a red dot, a time), so the same words are asked again without a sign of it.
-    LaunchedEffect(active) { if (active) model.search.refresh() }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(active, state.connected, model.connectionRevision, lifecycle) {
+        if (!active) { model.search.pause(); return@LaunchedEffect }
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            try {
+                model.search.resume()
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                model.search.pause()
+            }
+        }
+    }
     // The collectors' names by id, which 来源 offers and its pill says: the latest answer's (it has every collector's; they do not change with the words or the choices, so a choice that is being
     // asked for again leaves the list as it was), and the sender of what was found.
     val sources = remember(ui.answer, ui.filters.sources) {
@@ -312,13 +324,18 @@ private fun SearchBody(ui: SearchUi, answer: SearchAnswer?, rows: List<Conversat
     val phrase = ui.query.trim()
     val range = ui.range
     val filters = ui.filters
+    if (ui.loading && answer == null) {
+        ListLoading(Modifier.fillMaxSize())
+        return
+    }
     // A picked place with nothing typed and nothing chosen shows only the line saying what to do. 收件箱 and 任务 are asked for their rows all the same (what the pills offer is in the answer),
     // but the rows wait for a word or a choice; the conversations, with a choice made, are the board's own rows and need no answer.
     val local = range == SearchRange.Sessions && phrase.isEmpty()
     if (phrase.isEmpty() && range != null && !filters.any(range)) {
         Column(Modifier.fillMaxSize()) {
-            ui.failure?.let { code -> SearchFailure(code, model.search::retry) }
-            SearchEmpty(when (range) {
+            val failure = ui.failure
+            if (failure != null) SearchFailure(failure, model.search::retry)
+            else SearchEmpty(when (range) {
                 SearchRange.Inbox -> w("输入关键词或使用筛选查找信息")
                 SearchRange.Tasks -> w("输入关键词或使用筛选查找任务")
                 SearchRange.Sessions -> w("输入关键词或使用筛选查找会话")
@@ -343,7 +360,7 @@ private fun SearchBody(ui: SearchUi, answer: SearchAnswer?, rows: List<Conversat
     LazyColumn(Modifier.fillMaxSize().testTag("search-results"), contentPadding = PaddingValues(bottom = 24.dp)) {
         ui.failure?.let { code -> item("failure") { SearchFailure(code, model.search::retry) } }
         when (gap) {
-            SearchGap.Loading -> item("loading") { ListLoading(Modifier.padding(24.dp)) }
+            SearchGap.Loading -> item("loading") { ListLoading(Modifier.fillParentMaxSize()) }
             SearchGap.Nothing -> item("nothing") { SearchEmpty(w("没有匹配的内容")) }
             SearchGap.None, SearchGap.Failure -> Unit
         }
@@ -371,14 +388,8 @@ private fun SearchBody(ui: SearchUi, answer: SearchAnswer?, rows: List<Conversat
 /** The search page's own way to say a failure: a line and 重试 (the drawer's search has the same). */
 @Composable
 private fun SearchFailure(code: String, retry: () -> Unit) {
-    Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-        // A computer whose plugin does not know `search.query` says so as the drawer's search does (the iPhone's page says the same line).
-        val text = if (code in listOf("UNSUPPORTED", "METHOD_NOT_ALLOWED")) w("请更新电脑端的 Dudu 插件") else problemText(code)
-        Text(text, Modifier.weight(1f), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        IconButton(onClick = retry, modifier = Modifier.testTag("search-retry")) {
-            Glyph(DuduGlyphs.completeContext, w("重试"), 16)
-        }
-    }
+    val text = if (code in listOf("UNSUPPORTED", "METHOD_NOT_ALLOWED")) w("请更新电脑端的 Dudu 插件") else ""
+    ListFailure(text, Modifier.padding(top = 80.dp).testTag("search-retry"), retry)
 }
 
 @Composable

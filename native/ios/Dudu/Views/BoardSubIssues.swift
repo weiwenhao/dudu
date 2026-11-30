@@ -137,7 +137,7 @@ struct BoardSubIssuesSheet: View {
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 24)
                     } else {
-                        ProgressView().tint(DuduStyle.muted)
+                        DuduLoadingRing()
                             .frame(maxWidth: .infinity).padding(.vertical, 32)
                     }
                 }

@@ -190,7 +190,7 @@ internal fun ConnectorSheet(offer: JSONObject, model: DuduViewModel, onChanged: 
                 is Phase.Code -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(shown.code, fontSize = 34.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp)
                     Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = secondary)
+                        DeliveryLoadingMark(modifier = Modifier.size(14.dp), color = secondary)
                         Text(w("请在 {0} 输入此验证码").replace("{0}", name), Modifier.padding(start = 6.dp), fontSize = 14.sp, color = secondary)
                     }
                 }
@@ -201,7 +201,7 @@ internal fun ConnectorSheet(offer: JSONObject, model: DuduViewModel, onChanged: 
                         CommandBox(line, context)
                     }
                 }
-                else -> if (how == "cli") CircularProgressIndicator(Modifier.padding(vertical = 12.dp).size(24.dp), strokeWidth = 2.dp)
+                else -> if (how == "cli") DeliveryLoadingMark(modifier = Modifier.padding(vertical = 12.dp).size(24.dp))
                 else Points(name, signsIn)
             }
             (phase as? Phase.Failed)?.let {
@@ -227,7 +227,7 @@ internal fun ConnectorSheet(offer: JSONObject, model: DuduViewModel, onChanged: 
                 }, enabled = !busy, shape = CircleShape, color = DuduStyle.blue.copy(alpha = if (busy) .6f else 1f),
                     modifier = Modifier.padding(top = 24.dp).fillMaxWidth().height(52.dp).testTag("connector-sheet-primary")) {
                     Box(contentAlignment = Alignment.Center) {
-                        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                        if (busy) DeliveryLoadingMark(modifier = Modifier.size(20.dp), color = Color.White)
                         else Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
                 }

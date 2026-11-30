@@ -229,6 +229,14 @@ struct ScheduledTask: Codable, Identifiable, Equatable, Sendable {
     var line: String { schedule.line(nextRunAt: isActive ? nextRunAt : nil) }
     /// The conversation the task's runs go to: the one it names, or the one it made and reuses.
     var linkedSessionId: String? { target.mode == "existing" ? target.sessionId : sessionId }
+
+    func belongs(toSession id: String) -> Bool {
+        switch target.mode {
+        case "existing": return target.sessionId == id
+        case "reuse": return sessionId == id
+        default: return false
+        }
+    }
 }
 
 /// A delivery of a task (`history`): the fact that its prompt was handed to a conversation, never that the agent finished.
@@ -455,15 +463,25 @@ final class TasksModel: ObservableObject {
 
     /// Read the list again, keeping what is on screen meanwhile.
     func refresh(using store: DuduStore) async {
-        guard !refreshing, store.status == .connected else { return }
+        guard !refreshing else { return }
+        guard store.status == .connected else {
+            if tasks.isEmpty, state != .loaded { state = .loading }
+            return
+        }
         refreshing = true
         defer { refreshing = false }
         if tasks.isEmpty, state != .loaded { state = .loading }
         let computer = store.activeComputer?.id
         let connection = store.connectionRevision
         do {
-            let value = try await store.request("tasks.list", [:])
-            let answer = try await json.decode(TasksAnswer.self, from: value)
+            let answer = try await ReadRecovery.read(while: {
+                computer == store.activeComputer?.id && connection == store.connectionRevision
+            }) {
+                let value = try await store.request("tasks.list", [:])
+                let answer = try await json.decode(TasksAnswer.self, from: value)
+                guard answer.outcome == "success", answer.tasks != nil else { throw DuduFailure.protocolError }
+                return answer
+            }
             guard !Task.isCancelled, computer == store.activeComputer?.id, connection == store.connectionRevision else { return }
             guard answer.outcome == "success", let fresh = answer.tasks else { throw DuduFailure.protocolError }
             let current = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })

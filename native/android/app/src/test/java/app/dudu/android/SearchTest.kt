@@ -286,6 +286,19 @@ class SearchTest {
         failing = false
         search.pick(SearchRange.Sessions); search.refresh(); runCurrent()
         assertEquals(4, asked.size)
+        // An empty answer is also retained while an explicit refresh retries.
+        rows = 0
+        search.refresh(); runCurrent()
+        val empty = search.state.value.shown
+        assertNotNull(empty)
+        assertTrue(empty!!.sessions!!.items.isEmpty())
+        failing = true
+        search.retry(); runCurrent()
+        advanceTimeBy(1000); runCurrent()
+        assertSame(empty, search.state.value.shown)
+        assertNull(search.state.value.failure)
+        assertFalse(search.state.value.loading)
+        search.pause()
     }
 
     @Test fun theBackOfAConversationOpenedFromTheSearchPageGoesToTheSearchPageAndNotToTheBoard() {
@@ -341,7 +354,7 @@ class SearchTest {
         assertEquals(3, replies.size)
     }
 
-    @Test fun aFailureIsTheCodeOfWhatWentWrongAndAnEmptyPageAsksNothing() = runTest {
+    @Test fun readFailuresKeepLoadingUntilTheQueryIsCleared() = runTest {
         var failing = true
         var refusing = false
         var asks = 0
@@ -352,17 +365,18 @@ class SearchTest {
             else json("outcome" to "success", "tasks" to json("failed" to true, "total" to 0, "items" to JSONArray()))
         }
         search.type("x"); advanceTimeBy(300); runCurrent()
-        assertEquals("UNSUPPORTED", search.state.value.failure)
-        assertFalse(search.state.value.loading)
-        // 重试 asks again; every place that was asked failing is told as the computer being unreachable.
+        assertNull(search.state.value.failure)
+        assertTrue(search.state.value.loading)
         failing = false
-        search.retry(); runCurrent()
-        assertEquals("UPSTREAM_UNAVAILABLE", search.state.value.failure)
+        advanceTimeBy(1000); runCurrent()
+        assertNull(search.state.value.failure)
+        assertTrue(search.state.value.loading)
         assertEquals(2, asks)
-        // An answer that is the computer's refusal, not rows, is the page's failure with the computer's code.
         refusing = true
-        search.retry(); runCurrent()
-        assertEquals("unavailable", search.state.value.failure)
+        advanceTimeBy(2000); runCurrent()
+        assertNull(search.state.value.failure)
+        assertTrue(search.state.value.loading)
+        assertEquals(3, asks)
         search.reset(); runCurrent()
         assertEquals(SearchUi(), search.state.value)
         search.type("   "); advanceTimeBy(1000); runCurrent()

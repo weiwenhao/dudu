@@ -12,7 +12,7 @@ export const hasSession = (issue) => Boolean(issue.agent && issue.session);
 
 /**
  * The list "转发" opens, in the right-click menu, the selection bar and the record's window: the conversations a record can go to, as the phone's forward page lists them
- * (owner, 2026-11-18, "转发显示头像之类的都接入"; design `.local/designs/desktop-inbox-forward-2026-11-18/`, option A: a pick forwards at once). Each row: the conversation's own avatar
+ * (owner, 2026-11-18, "转发显示头像之类的都接入"). A pick opens the approved confirmation with a note (2026-11-30). Each row: the conversation's own avatar
  * (`ConversationAvatar`, the initials of its title on the tone its title picks, as the sidebar and the phone draw it), its number and title, and at the right the logo of the agent it
  * runs on; no status icon (a conversation has none in the sidebar either). Only an issue that has an agent and a session is listed, the one touched last first, found by its number or its
  * words in the box ("搜索会话", the 会话 window's own). They are read when the list opens (a submenu or a popover mounts it then): the Active and Backlog tabs of Issues, 50 of each.

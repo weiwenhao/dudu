@@ -7,74 +7,55 @@ struct SessionActivitySheet: View {
     let onOpenChild: (SessionSummary) -> Void
     @StateObject private var model = SessionActivityModel()
     @State private var selectedJobID: String?
-    /// nil: open when there is nothing else to show (a team whose members are all finished), closed otherwise.
-    @State private var finishedOpen: Bool?
+    @State private var expandedTaskID: String?
+    @State private var teamContentHeight: CGFloat = 300
     /// The height follows the content (a folded row opening, members arriving); the selection moves with it, or the sheet would lose its detent.
     @State private var detent: PresentationDetent = .height(330)
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var reviewStopped = false
+    #endif
 
     private struct Reading: Equatable {
-        let connection: Int
-        let active: Bool
+        let connection: Int?
         let jobID: String?
-    }
-
-    private struct TeamSection: Identifiable {
-        let state: String
-        let title: String
-        let members: [SessionTeamMember]
-        var id: String { state }
     }
 
     private var job: SessionBackgroundJob? { model.jobs.first { $0.id == selectedJobID } }
 
-    /// The team without its main agent, by state: the ones that need a look first, the finished ones folded into one row.
-    private var teamSections: [TeamSection] {
-        let others = Array(model.members.dropFirst())
-        let shown = ["working", "blocked", "failed"]
-        var sections = shown.compactMap { state -> TeamSection? in
-            let found = others.filter { $0.state == state }
-            return found.isEmpty ? nil : TeamSection(state: state, title: found[0].statusText, members: found)
-        }
-        let idle = others.filter { !shown.contains($0.state) && $0.state != "completed" }
-        if !idle.isEmpty { sections.append(TeamSection(state: "idle", title: idle[0].statusText, members: idle)) }
-        return sections
+    private var activeConnection: Int? {
+        scenePhase == .active && store.status == .connected ? store.connectionRevision : nil
     }
-    private var finishedMembers: [SessionTeamMember] { model.members.dropFirst().filter { $0.state == "completed" } }
-    private var finishedIsOpen: Bool { finishedOpen ?? teamSections.isEmpty }
 
     private var sheetHeight: CGFloat {
         if selectedJobID != nil { return 600 }
         let rows: CGFloat = 58
         if request.panel == .jobs { return min(600, max(260, 130 + CGFloat(model.jobs.count) * rows)) }
-        var height: CGFloat = 130 + 64
-        for section in teamSections { height += 44 + CGFloat(section.members.count) * rows }
-        if !finishedMembers.isEmpty {
-            height += 66 + (finishedIsOpen ? 10 + CGFloat(finishedMembers.count) * rows : 0)
-        }
-        return min(600, max(260, height))
+        return min(600, max(200, 106 + teamContentHeight))
     }
 
     var body: some View {
         QuickSheetPage(
             title: request.panel.title,
+            count: request.panel == .team ? model.subagents?.count : nil,
             onBack: selectedJobID == nil ? nil : { selectedJobID = nil },
             onClose: { dismiss() },
             centersTitle: true,
+            loading: request.panel == .jobs && selectedJobID == nil && !model.hasJobs,
             actions: {}, filters: {}
         ) {
+            if request.panel == .team {
+                VStack(spacing: 22) {
+                    teamList
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { teamContentHeight = $0 }
+            } else {
                 VStack(alignment: .leading, spacing: 22) {
                     if let job { jobDetail(job) }
-                    else if request.panel == .team { teamList }
                     else { jobsList }
-                    if let failure = model.failure {
-                        Text(failure)
-                            .font(.system(size: 14))
-                            .foregroundStyle(DuduStyle.chatSecondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
                 }
+            }
         } footer: {}
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DuduStyle.sheet)
@@ -85,8 +66,8 @@ struct SessionActivitySheet: View {
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(28)
         .presentationBackground(DuduStyle.sheet)
-        .task(id: Reading(connection: store.connectionRevision, active: scenePhase == .active, jobID: selectedJobID)) {
-            guard scenePhase == .active else { return }
+        .task(id: Reading(connection: activeConnection, jobID: selectedJobID)) {
+            guard activeConnection != nil else { return }
             await model.read(request, jobID: selectedJobID, using: store)
         }
         .accessibilityIdentifier("session.activity.\(request.panel.rawValue)")
@@ -99,30 +80,59 @@ struct SessionActivitySheet: View {
                   let job = model.jobs.first else { return }
             selectedJobID = job.id
         }
+        .task(id: model.isLoading) {
+            guard ProcessInfo.processInfo.arguments.contains("-dudu-ui-review"),
+                  ProcessInfo.processInfo.arguments.contains("-dudu-review-job-stop"),
+                  !model.isLoading, !reviewStopped, let job else { return }
+            reviewStopped = true
+            await model.stop(job, request: request, using: store)
+        }
         #endif
     }
 
     @ViewBuilder
     private var teamList: some View {
-        if model.members.isEmpty {
-            loading
-        } else {
-            // Owner's pick B (2026-11-17): the main agent first, then the others by state, the finished ones folded into one row.
-            VStack(alignment: .leading, spacing: 0) {
-                if let root = model.members.first { rootCard(root) }
-                ForEach(teamSections) { section in
-                    sectionLabel(section.title, count: section.members.count)
-                    teamCard(section.members, marked: true)
-                }
-                if !finishedMembers.isEmpty {
-                    finishedRow
-                        .padding(.top, 14)
-                    if finishedIsOpen {
-                        teamCard(finishedMembers, marked: false)
-                            .padding(.top, 10)
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            if let members = model.subagents {
+                if members.isEmpty { emptyTeamCard("暂无子智能体") }
+                else { teamCard(members) }
+            } else {
+                teamLoading
+            }
+            HStack(spacing: 8) {
+                DuduIcon(.listTodo, size: 18).foregroundStyle(DuduStyle.muted)
+                Text(L10n.text("共享任务")).font(.system(size: 15, weight: .semibold))
+                if let tasks = model.sharedTasks {
+                    Text(sharedTaskProgress(tasks))
+                        .font(.system(size: 13))
+                        .foregroundStyle(DuduStyle.muted)
+                        .monospacedDigit()
                 }
             }
+            .padding(.leading, 16)
+            .padding(.top, 25)
+            .padding(.bottom, 18)
+            .accessibilityAddTraits(.isHeader)
+            if let tasks = model.sharedTasks {
+                if tasks.isEmpty { emptyTeamCard("暂无共享任务") }
+                else { sharedTaskCard(tasks) }
+            } else {
+                teamLoading
+            }
+        }
+    }
+
+    private var teamLoading: some View {
+        cardBackground {
+            DuduLoadingRing()
+                .frame(maxWidth: .infinity, minHeight: 116)
+        }
+    }
+
+    private func emptyTeamCard(_ title: String) -> some View {
+        cardBackground {
+            Text(L10n.text(title)).font(.system(size: 15)).foregroundStyle(DuduStyle.muted)
+                .frame(maxWidth: .infinity, minHeight: 58)
         }
     }
 
@@ -146,64 +156,28 @@ struct SessionActivitySheet: View {
         }
     }
 
-    private func rootCard(_ member: SessionTeamMember) -> some View {
-        cardBackground {
-            openable(member) {
-                HStack(spacing: 14) {
-                    if let agent = member.session.agent { AgentLogo(agent: agent, size: 26) }
-                    else { DuduIcon(.model, size: 24).foregroundStyle(DuduStyle.muted) }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(member.session.agent?.name ?? member.name)
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(DuduStyle.ink)
-                            .lineLimit(1)
-                        Text(memberSubtitle(member, isRoot: true))
-                            .font(.system(size: 13))
-                            .foregroundStyle(DuduStyle.muted)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    teamMark(member.state)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-        }
-    }
-
-    private func sectionLabel(_ title: String, count: Int) -> some View {
-        HStack(spacing: 6) {
-            Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(DuduStyle.chatSecondary)
-            Text("\(count)").font(.system(size: 13)).foregroundStyle(DuduStyle.muted).monospacedDigit()
-        }
-        .padding(.leading, 16)
-        .padding(.top, 14)
-        .padding(.bottom, 8)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
-    /// `marked`: the state's mark before the title. The finished list has none, its row above already says it.
-    private func teamCard(_ members: [SessionTeamMember], marked: Bool) -> some View {
+    private func teamCard(_ members: [SessionTeamMember]) -> some View {
         cardBackground {
             VStack(spacing: 0) {
                 ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
-                    if index > 0 { Divider().padding(.leading, marked ? 48 : 16) }
+                    if index > 0 { Divider().padding(.leading, 48).padding(.trailing, 16) }
                     openable(member) {
                         HStack(spacing: 12) {
-                            if marked { teamMark(member.state).frame(width: 20, height: 20) }
-                            Text(member.name)
+                            SessionSubagentMark(running: member.isRunning, completed: member.isCompleted)
+                            Text(member.displayName)
                                 .font(.system(size: 16, weight: .medium))
                                 .foregroundStyle(DuduStyle.ink)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
-                            Spacer(minLength: 0)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            memberDuration(member)
+                            if member.canOpen {
+                                DuduIcon(.right, size: 14).foregroundStyle(DuduStyle.muted)
+                            }
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
-                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                 }
@@ -211,53 +185,93 @@ struct SessionActivitySheet: View {
         }
     }
 
-    private var finishedRow: some View {
+    private func sharedTaskCard(_ tasks: [SessionSharedTask]) -> some View {
         cardBackground {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { finishedOpen = !finishedIsOpen }
-            } label: {
-                HStack(spacing: 12) {
-                    teamMark("completed").frame(width: 20, height: 20)
-                    Text(L10n.text("已完成"))
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(DuduStyle.ink)
-                    Spacer(minLength: 8)
-                    Text("\(finishedMembers.count)")
-                        .font(.system(size: 14))
-                        .foregroundStyle(DuduStyle.muted)
-                        .monospacedDigit()
-                    DuduIcon(finishedIsOpen ? .down : .right, size: 16)
-                        .foregroundStyle(DuduStyle.muted)
+            VStack(spacing: 0) {
+                ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
+                    if index > 0 { Divider().padding(.leading, 48).padding(.trailing, 16) }
+                    let expanded = expandedTaskID == task.id
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            expandedTaskID = expanded ? nil : task.id
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            SessionSubagentMark(running: task.isRunning, completed: task.isCompleted, blocked: task.isBlocked)
+                            Text(task.subject)
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(DuduStyle.ink)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            DuduIcon(expanded ? .up : .down, size: 16).foregroundStyle(DuduStyle.muted)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(DuduRowButtonStyle())
+                    .accessibilityValue(L10n.text(expanded ? "点按收起" : "点按展开"))
+                    if expanded {
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(L10n.text("负责人")).font(.system(size: 12)).foregroundStyle(DuduStyle.muted)
+                                Text(task.owner).font(.system(size: 13)).foregroundStyle(DuduStyle.chatSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if !task.description.isEmpty {
+                                Text(task.description).font(.system(size: 14))
+                                    .foregroundStyle(DuduStyle.chatSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 48)
+                        .padding(.trailing, 16)
+                        .padding(.top, 4)
+                        .padding(.bottom, 22)
+                    }
                 }
-                .padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(DuduRowButtonStyle())
         }
     }
 
     @ViewBuilder
-    private func teamMark(_ state: String) -> some View {
-        switch state {
-        case "working": SessionJobRunningMark(size: 20)
-        case "completed": DuduIcon(.check, size: 18).foregroundStyle(DuduStyle.muted)
-        case "failed": DuduIcon(.stateFailed, size: 18).foregroundStyle(DuduStyle.chatError)
-        case "blocked": DuduIcon(.stateBlocked, size: 18).foregroundStyle(DuduStyle.ink)
-        default: DuduIcon(.stateIdle, size: 18).foregroundStyle(DuduStyle.chatSecondary)
+    private func memberDuration(_ member: SessionTeamMember) -> some View {
+        if member.isRunning && scenePhase == .active {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                durationText(member, at: context.date)
+            }
+        } else {
+            durationText(member, at: .now)
         }
     }
 
-    private func memberSubtitle(_ member: SessionTeamMember, isRoot: Bool) -> String {
-        let name = isRoot ? L10n.text("主智能体") : member.session.agent?.name
-        let modelName = member.modelId.map { id in store.models.first { $0.id == id }?.name ?? id }
-        return [name, modelName].compactMap { $0 }.joined(separator: " · ")
+    private func durationText(_ member: SessionTeamMember, at date: Date) -> some View {
+        Group {
+            if let elapsed = member.elapsed(at: date) {
+                Text(elapsed).font(.system(size: 12)).foregroundStyle(DuduStyle.muted)
+                    .monospacedDigit().lineLimit(1).fixedSize()
+            }
+        }
+    }
+
+    private func sharedTaskProgress(_ tasks: [SessionSharedTask]) -> String {
+        let completed = tasks.filter(\.isCompleted).count
+        let running = tasks.filter(\.isRunning).count
+        let pending = tasks.count - completed - running
+        return [
+            completed > 0 ? L10n.text("{0} 已完成", "\(completed)") : nil,
+            running > 0 ? L10n.text("{0} 进行中", "\(running)") : nil,
+            pending > 0 ? L10n.text("{0} 待处理", "\(pending)") : nil
+        ].compactMap { $0 }.joined(separator: " · ")
     }
 
     @ViewBuilder
     private var jobsList: some View {
         if model.jobs.isEmpty {
-            if model.isLoading { loading }
+            if !model.hasJobs { loading }
             else if model.failure == nil {
                 VStack(spacing: 20) {
                     DuduIcon(.stateWorking, size: 26).foregroundStyle(DuduStyle.muted)
@@ -319,12 +333,7 @@ struct SessionActivitySheet: View {
     }
 
     private var loading: some View {
-        Group {
-            if model.isLoading {
-                ProgressView().tint(DuduStyle.chatSecondary)
-                    .frame(maxWidth: .infinity, minHeight: 140)
-            }
-        }
+        Color.clear.frame(height: 140)
     }
 
     @ViewBuilder
@@ -384,7 +393,7 @@ struct SessionActivitySheet: View {
                     Text(L10n.text("输出"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(DuduStyle.chatSecondary)
-                    if model.isLoading { ProgressView().controlSize(.mini) }
+                    if !model.hasOutput { DuduLoadingRing(size: 12) }
                 }
                 .padding(.leading, 16)
                 ScrollView(.horizontal) {
@@ -403,7 +412,7 @@ struct SessionActivitySheet: View {
                 } label: {
                     HStack(spacing: 10) {
                         if model.stoppingID == job.id || job.status == "stopping" {
-                            ProgressView().controlSize(.small)
+                            DuduLoadingRing(size: 16)
                         } else {
                             DuduIcon(.jobStop, size: 14)
                         }
@@ -418,6 +427,28 @@ struct SessionActivitySheet: View {
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
         }
+    }
+}
+
+private struct SessionSubagentMark: View {
+    let running: Bool
+    let completed: Bool
+    var blocked = false
+
+    var body: some View {
+        Group {
+            if running {
+                SessionJobRunningMark(size: 14)
+            } else {
+                Circle()
+                    .fill(completed ? Color(red: 34.0 / 255, green: 197.0 / 255, blue: 94.0 / 255)
+                          : blocked ? DuduStyle.chatWarning
+                          : Color(red: 156.0 / 255, green: 163.0 / 255, blue: 175.0 / 255))
+                    .frame(width: 6, height: 6)
+            }
+        }
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
     }
 }
 

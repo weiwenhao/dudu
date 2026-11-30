@@ -65,11 +65,11 @@ export function SessionList({ query, onQuery, onSearch, onRetry, terms, now, sta
         </Tooltip>}
       </div>
     </div>
-    {status === 'error' || (unavailable && !sessions.length) ? <div className="flex flex-col items-center gap-2 px-5 py-10">
+    {(status === 'loading' || searching) && !sessions.length ? <p role="status" className="flex items-center justify-center gap-2 px-5 py-10 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" aria-hidden="true" />{T.shell.loading}</p>
+      : status === 'error' || (unavailable && !sessions.length) ? <div className="flex flex-col items-center gap-2 px-5 py-10">
       <p role="alert" className="text-center text-sm text-danger-foreground">{W.failed}</p>
       <Button variant="ghost" size="sm" onClick={onRetry}>{T.retry}</Button>
     </div>
-      : (status === 'loading' || searching) && !sessions.length ? <p role="status" className="flex items-center justify-center gap-2 px-5 py-10 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" aria-hidden="true" />{T.shell.loading}</p>
       : sessions.length === 0 ? <p className="px-5 py-10 text-center text-sm text-muted-foreground">{W.empty}</p>
       : <ul role="listbox" aria-label={T.widgets.titles.sessions} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto overscroll-contain px-3 pb-3"
         onScroll={(event) => { const element = event.currentTarget; if (total > sessions.length && canMore && element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_END) onMore(); }}>

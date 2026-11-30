@@ -495,9 +495,7 @@ struct ComposerAttachmentSheet: View {
                                 .lineLimit(1)
                             Spacer(minLength: 12)
                             if choice.id == pending {
-                                ProgressView()
-                                    .tint(DuduStyle.muted)
-                                    .controlSize(.small)
+                                DuduLoadingRing(size: 16)
                                     .frame(width: 20, height: 20)
                             } else if choice.id == selected {
                                 DuduIcon(.check, size: 20)

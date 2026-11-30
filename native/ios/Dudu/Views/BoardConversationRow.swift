@@ -85,7 +85,7 @@ struct BoardConversationRow: View {
                                 .accessibilityHidden(true)
                         }
                         if busy {
-                            ProgressView().controlSize(.mini).tint(DuduStyle.muted)
+                            DuduLoadingRing(size: 12)
                                 .frame(width: BoardHomeLayout.agentSize, height: BoardHomeLayout.agentSize)
                         } else {
                             BoardAgentMark(entry: entry)

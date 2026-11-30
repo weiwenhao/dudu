@@ -37,37 +37,43 @@ struct ConversationVideoThumbnail: View {
     @State private var failure: String?
     @State private var previewing = false
     @State private var loadID: UUID?
+    @State private var retryRevision = 0
+    @State private var opensWhenReady = false
+    @Environment(\.scenePhase) private var scenePhase
 
     private struct LoadKey: Equatable {
         let target: DraftTarget?
         let attachment: TranscriptAttachment
         let connected: Bool
+        let retry: Int
+        let active: Bool
     }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             Button {
-                Task { await load(openWhenReady: true) }
+                if video != nil { previewing = true }
+                else { opensWhenReady = true; retryRevision += 1 }
             } label: {
                 Color.clear.aspectRatio(0.8, contentMode: .fit)
                     .overlay { VideoThumbnail(video: video) }
                     .overlay {
-                        if loading { ProgressView().tint(.white).frame(width: 44, height: 44).background(.black.opacity(0.6), in: Circle()) }
+                        if loading && video == nil { DuduLoadingRing(color: .white).frame(width: 44, height: 44).background(.black.opacity(0.6), in: Circle()) }
                     }
                     .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in min(width * 0.56, 260) }
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(loading || (video == nil && !canLoadAttachment))
+            .disabled(video == nil && (loading || !canLoadAttachment))
             .modifier(MessagePendingIndicator(isPending: isPending))
             .accessibilityLabel(attachment.name)
-            if let failure { ConversationFailureView(message: failure) }
+            if failure != nil { ConversationFailureView { opensWhenReady = true; retryRevision += 1 } }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .task(id: LoadKey(target: target, attachment: attachment, connected: canLoadAttachment)) {
-            video = nil
-            await load(openWhenReady: false)
+        .task(id: LoadKey(target: target, attachment: attachment, connected: canLoadAttachment, retry: retryRevision, active: scenePhase == .active)) {
+            guard scenePhase == .active else { return }
+            await load(openWhenReady: opensWhenReady)
         }
         .fullScreenCover(isPresented: $previewing) {
             if let video { VideoFullScreenPreview(video: video) { previewing = false } }
@@ -83,20 +89,22 @@ struct ConversationVideoThumbnail: View {
         failure = nil
         defer { if loadID == request { loading = false; loadID = nil } }
         do {
-            if let cached = try await VideoPreviewStorage.shared.load(key) {
+            if let cached = try? await VideoPreviewStorage.shared.load(key) {
                 guard !Task.isCancelled, loadID == request else { return }
                 video = cached
             } else {
                 guard canLoadAttachment, let access, access.target == target, attachment.seq != nil || id.hasPrefix("queue:") else { return }
                 var parameters: [String: JSONValue] = ["attachmentId": .string(id)]
                 if let seq = attachment.seq { parameters["seq"] = .number(seq) }
-                let downloaded = try await access.downloadVideo(parameters)
-                defer { Task { await VideoPreviewStorage.shared.removeDownload(downloaded) } }
-                let prepared = try await VideoPreviewStorage.shared.store(downloaded, name: attachment.name, for: key)
+                let prepared = try await ReadRecovery.read(while: access.isCurrent) {
+                    let downloaded = try await access.downloadVideo(parameters)
+                    defer { Task { await VideoPreviewStorage.shared.removeDownload(downloaded) } }
+                    return try await VideoPreviewStorage.shared.store(downloaded, name: attachment.name, for: key)
+                }
                 guard !Task.isCancelled, loadID == request else { return }
                 video = prepared
             }
-            if openWhenReady { previewing = true }
+            if openWhenReady { previewing = true; opensWhenReady = false }
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled, loadID == request {

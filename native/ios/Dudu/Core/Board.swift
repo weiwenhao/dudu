@@ -127,6 +127,7 @@ private struct IssueAnswer: Decodable, Sendable {
     var sessionId: String?
     var project: IssueProject?
     var label: IssueLabel?
+    var forwardNote: Bool?
 }
 
 private struct IssueDeletionAnswer: Decodable, Sendable {
@@ -653,12 +654,12 @@ final class BoardModel: ObservableObject {
         }
     }
 
-    /// The open issues, the one touched last first: what a collected record is forwarded to (`withSession`: only the ones that have a conversation).
-    func openIssues(withSession: Bool, using store: DuduStore) async -> [BoardIssue]? {
+    /// The open issues with a conversation and whether this computer accepts a note with the records.
+    func forwardDestinations(using store: DuduStore) async -> (issues: [BoardIssue], supportsNote: Bool)? {
         do {
-            let value = try await store.request("issue.pick", withSession ? ["withSession": .bool(true)] : [:])
+            let value = try await store.request("issue.pick", ["withSession": .bool(true)])
             let answer = try await json.decode(IssueAnswer.self, from: value)
-            return answer.outcome == "success" ? (answer.items ?? []) : nil
+            return answer.outcome == "success" ? (answer.items ?? [], answer.forwardNote == true) : nil
         } catch {
             DuduLog.networkFailure("issue.pick.fail", error: error)
             return nil
@@ -950,7 +951,11 @@ final class CollectorModel: ObservableObject {
     /// Read the first page of a tab again, keeping what is on screen meanwhile.
     func refresh(_ wanted: CollectorTab? = nil, using store: DuduStore) async {
         let target = wanted ?? tab
-        guard !refreshing.contains(target), store.status == .connected else { return }
+        guard !refreshing.contains(target) else { return }
+        guard store.status == .connected else {
+            if itemsByTab[target] == nil { states[target] = .loading }
+            return
+        }
         let reset = resetID
         let revision = readRevision
         refreshing.insert(target)
@@ -959,11 +964,16 @@ final class CollectorModel: ObservableObject {
         let computer = store.activeComputer?.id
         let connection = store.connectionRevision
         do {
-            let value = try await store.request("inbox.list", ["tab": .string(target.rawValue)])
-            let answer = try await json.decode(CollectorAnswer.self, from: value)
+            let answer = try await ReadRecovery.read(while: {
+                reset == resetID && computer == store.activeComputer?.id && connection == store.connectionRevision
+            }) {
+                let value = try await store.request("inbox.list", ["tab": .string(target.rawValue)])
+                let answer = try await json.decode(CollectorAnswer.self, from: value)
+                guard answer.outcome == "success" else { throw DuduFailure.protocolError }
+                return answer
+            }
             guard !Task.isCancelled, reset == resetID, revision == readRevision,
                   computer == store.activeComputer?.id, connection == store.connectionRevision else { return }
-            guard answer.outcome == "success" else { throw DuduFailure.protocolError }
             let fresh = answer.items ?? []
             if itemsByTab[target] != fresh { itemsByTab[target] = fresh }
             totals[target] = answer.total ?? fresh.count
@@ -1176,15 +1186,17 @@ final class CollectorModel: ObservableObject {
 
     /// Records forwarded to the conversation of an issue: a message to its agent (owner, 2026-11-18: 转发, to conversations only; the note in an issue's activity is no longer offered on the phone).
     @discardableResult
-    func share(_ records: [CollectorRecord], to issue: BoardIssue, using store: DuduStore) async -> Bool {
+    func share(_ records: [CollectorRecord], to issue: BoardIssue, note: String, using store: DuduStore) async -> Bool {
         let ids = records.map(\.id)
         guard !ids.isEmpty, changing.isDisjoint(with: ids) else { return false }
         let computer = store.activeComputer?.id
         changing.formUnion(ids)
         defer { if computer == store.activeComputer?.id { changing.subtract(ids) } }
-        let params: [String: JSONValue] = ["ids": .array(ids.map { .number(Double($0)) }), "issue": .number(Double(issue.id)), "to": .string("session")]
+        let method = note.isEmpty ? "inbox.share" : "inbox.forward"
+        var params: [String: JSONValue] = ["ids": .array(ids.map { .number(Double($0)) }), "issue": .number(Double(issue.id))]
+        if note.isEmpty { params["to"] = .string("session") } else { params["note"] = .string(note) }
         do {
-            let value = try await store.request("inbox.share", params)
+            let value = try await store.request(method, params)
             let answer = try await json.decode(CollectorAnswer.self, from: value)
             guard computer == store.activeComputer?.id else { return false }
             guard answer.outcome == "success" || answer.outcome == "no_op" else {

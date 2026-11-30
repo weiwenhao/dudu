@@ -46,7 +46,7 @@ internal fun GoalBanner(goal: JSONObject, busy: Boolean, enabled: Boolean,
                 }
                 Box {
                     IconButton(onClick = { menu = true }, enabled = enabled && !busy, modifier = Modifier.size(44.dp)) {
-                        if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = chatSecondary())
+                        if (busy) DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = chatSecondary())
                         else Glyph(DuduGlyphs.options, w("目标操作"), 20, chatSecondary())
                     }
                     DropdownMenu(menu, { menu = false }) {

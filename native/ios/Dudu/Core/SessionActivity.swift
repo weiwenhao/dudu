@@ -6,7 +6,7 @@ enum SessionActivityPanel: String, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .team: return L10n.text("智能体团队")
+        case .team: return L10n.text("子智能体")
         case .jobs: return L10n.text("后台任务")
         case .tasks: return L10n.text("定时任务")
         }
@@ -27,6 +27,16 @@ struct SessionTeamMember: Decodable, Equatable, Identifiable, Sendable {
     let modelId: String?
     let state: String
     let canOpen: Bool
+    let activity: String?
+    let timing: SessionSubagentTiming?
+
+    var displayName: String { subagentDisplayName(name, id: id) }
+    var isRunning: Bool { activity.map { $0 == "running" } ?? (state == "working" && session.backgroundOnly != true) }
+    var isCompleted: Bool { activity.map { $0 == "completed" } ?? (state == "completed") }
+
+    func elapsed(at now: Date) -> String? {
+        timing.map { TranscriptTitles.duration(milliseconds: $0.elapsed(at: now, running: isRunning)) }
+    }
 
     var statusText: String {
         switch state {
@@ -37,6 +47,41 @@ struct SessionTeamMember: Decodable, Equatable, Identifiable, Sendable {
         default: return L10n.text("空闲中")
         }
     }
+}
+
+func subagentDisplayName(_ name: String, id: String) -> String {
+    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    return title.isEmpty ? L10n.text("子智能体") : title
+}
+
+struct SessionSubagentTiming: Decodable, Equatable, Sendable {
+    struct Active: Decodable, Equatable, Sendable {
+        let since: Double
+        let through: Double
+    }
+    let settledMs: Double
+    let active: Active?
+
+    func elapsed(at now: Date, running: Bool) -> Double {
+        guard let active else { return max(0, settledMs) }
+        let end = running ? now.timeIntervalSince1970 * 1000 : active.through
+        return max(0, settledMs) + max(0, end - active.since)
+    }
+}
+
+struct SessionSharedTask: Decodable, Equatable, Identifiable, Sendable {
+    let id: String
+    let subject: String
+    let description: String
+    let status: String
+    let ownerId: String?
+    let ownerName: String?
+    let ready: Bool
+
+    var isRunning: Bool { status == "in_progress" }
+    var isCompleted: Bool { status == "completed" }
+    var isBlocked: Bool { status == "pending" && !ready }
+    var owner: String { ownerName ?? ownerId ?? L10n.text("未分配") }
 }
 
 struct SessionBackgroundJob: Decodable, Equatable, Identifiable, Sendable {
@@ -71,43 +116,68 @@ struct SessionBackgroundJob: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
-private struct SessionTeamAnswer: Decodable, Sendable { let members: [SessionTeamMember] }
+struct SessionTeamAnswer: Decodable, Sendable {
+    let members: [SessionTeamMember]
+    let tasks: [SessionSharedTask]?
+
+    // The API includes the current session for older clients.
+    func subagents(of sessionID: String) -> [SessionTeamMember] {
+        members.filter { $0.id != sessionID }
+    }
+}
 private struct SessionJobsAnswer: Decodable, Sendable { let jobs: [SessionBackgroundJob] }
 private struct SessionJobOutput: Decodable, Sendable { let job: SessionBackgroundJob; let text: String }
 
-/// Reads only while its sheet is visible. A failed request ends that reading; opening a page is a fresh explicit read.
+/// Reads only while its sheet or menu is visible and the computer is connected.
 @MainActor
 final class SessionActivityModel: ObservableObject {
-    @Published private(set) var members: [SessionTeamMember] = []
+    @Published private(set) var subagents: [SessionTeamMember]?
+    @Published private(set) var sharedTasks: [SessionSharedTask]?
     @Published private(set) var jobs: [SessionBackgroundJob] = []
     @Published private(set) var output = ""
+    @Published private(set) var hasJobs = false
+    @Published private(set) var hasOutput = false
     @Published private(set) var isLoading = true
     @Published private(set) var failure: String?
     @Published private(set) var stoppingID: String?
     private let json = DuduJSON()
     private var refreshRevision = 0
+    private var outputJobID: String?
 
     func read(_ request: SessionActivityRequest, jobID: String?, using store: DuduStore) async {
+        guard store.status == .connected else { return }
+        let connection = store.connectionRevision
         failure = nil
-        if jobID != nil { output = ""; isLoading = true }
+        isLoading = true
+        if outputJobID != jobID {
+            output = ""
+            hasOutput = false
+            outputJobID = jobID
+        }
         while !Task.isCancelled {
-            guard request.computerID == store.activeComputer?.id,
+            guard store.status == .connected, connection == store.connectionRevision,
+                  request.computerID == store.activeComputer?.id,
                   request.session.id == store.selectedSession?.id else { return }
             do {
-                try await refresh(request, jobID: jobID, using: store)
+                try await ReadRecovery.read(while: {
+                    request.computerID == store.activeComputer?.id && request.session.id == store.selectedSession?.id
+                        && connection == store.connectionRevision
+                }, onRetry: { self.isLoading = true }) {
+                    try await refresh(request, jobID: jobID, using: store)
+                }
                 guard !Task.isCancelled else { return }
                 isLoading = false
                 if let jobID, jobs.first(where: { $0.id == jobID })?.isLive == false { return }
             } catch is CancellationError {
                 return
             } catch {
-                guard !Task.isCancelled else { return }
-                failure = error.localizedDescription
-                isLoading = false
+                guard !Task.isCancelled, store.status == .connected, connection == store.connectionRevision else { return }
                 DuduLog.networkFailure(
                     "session.activity.read.fail", error: error,
                     method: jobID != nil ? "session.job.output" : request.panel == .team ? "session.team" : "session.jobs"
                 )
+                failure = error.localizedDescription
+                isLoading = false
                 return
             }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -126,6 +196,7 @@ final class SessionActivityModel: ObservableObject {
             guard revision == refreshRevision else { return }
             guard answer.job.id == jobID else { throw DuduFailure.protocolError }
             if output != answer.text { output = answer.text }
+            hasOutput = true
             if let index = jobs.firstIndex(where: { $0.id == jobID }) { jobs[index] = answer.job }
         } else if request.panel == .team {
             if let subagent = request.session.subagent { parameters["subagent"] = subagent.json }
@@ -133,7 +204,10 @@ final class SessionActivityModel: ObservableObject {
             let answer = try await json.decode(SessionTeamAnswer.self, from: value)
             try checkCurrent(request, using: store)
             guard revision == refreshRevision else { return }
-            if members != answer.members { members = answer.members }
+            let children = answer.subagents(of: request.session.id)
+            if subagents != children { subagents = children }
+            let tasks = answer.tasks ?? []
+            if sharedTasks != tasks { sharedTasks = tasks }
         } else {
             let value = try await store.request("session.jobs", parameters)
             let answer = try await json.decode(SessionJobsAnswer.self, from: value)
@@ -145,6 +219,7 @@ final class SessionActivityModel: ObservableObject {
                 return ($0.finishedAt ?? $0.startedAt) > ($1.finishedAt ?? $1.startedAt)
             }
             if jobs != ordered { jobs = ordered }
+            hasJobs = true
         }
     }
 
@@ -170,7 +245,9 @@ final class SessionActivityModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
-            if !Task.isCancelled { failure = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            DuduLog.networkFailure("session.job.stop.fail", error: error)
+            isLoading = true
         }
     }
 }

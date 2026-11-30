@@ -222,7 +222,7 @@ struct ConversationQuestionsView: View {
                 ZStack {
                     Text(index == batch.questions.count - 1 ? L10n.text("提交") : L10n.text("下一题"))
                         .opacity(submitting ? 0 : 1)
-                    if submitting { ProgressView().tint(.white) }
+                    if submitting { DuduLoadingRing(color: .white) }
                 }
                 .foregroundStyle(.white)
                 .frame(minWidth: 103, minHeight: 44)

@@ -25,6 +25,9 @@ struct SettingsView: View {
     @StateObject private var embeddedSession = EmbeddedPageSession()
     @State private var embeddedRetryToken = 0
     @State private var selectedRow: SettingsRow?
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var reviewSettings = false
+    #endif
 
     /// 嘟嘟's own settings pages: a fixed list in the app (owner, 2026-11-21: 「这个列表应该是原生组件写死的…不需要从 API 加载」). The plugin supplies the values a page shows (`settings.data`;
     /// the layout of each page is `SettingsLayouts`), not which pages there are, nor their names or icons, so an older plugin cannot bring back older icons. DSH's settings are not one of
@@ -67,6 +70,18 @@ struct SettingsView: View {
             guard isActive else { return }
             await store.refreshNavigation()
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .navigationDestination(isPresented: $reviewSettings) {
+            if let entry = Self.duduPages.first(where: { $0.section == reviewSection }) {
+                DuduSettingsPage(store: store, entry: entry)
+                    .hidesTabBarWhenPushed()
+            }
+        }
+        .task(id: store.status) {
+            guard store.status == .connected, reviewSection != nil else { return }
+            reviewSettings = true
+        }
+        #endif
         .onChange(of: rows) { _, current in
             if embeddedSession.isCurrent, embeddedSession.hasReceivedSettingsCategories,
                let selectedRow, !current.contains(where: { $0.id == selectedRow.id }) {
@@ -75,6 +90,16 @@ struct SettingsView: View {
         }
         .onDisappear(perform: refreshCatalogAfterEmbeddedSettings)
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private var reviewSection: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-dudu-ui-review"),
+              let index = arguments.firstIndex(of: "-dudu-review-settings-section"),
+              arguments.indices.contains(index + 1) else { return nil }
+        return arguments[index + 1]
+    }
+    #endif
 
     /// DSH's own settings, as the drawer's gear opens them: its list and sections alone, closed by the sheet's own button.
     private var dshOnlyBody: some View {
@@ -356,9 +381,7 @@ struct SettingsView: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(DuduStyle.muted)
                     Spacer(minLength: 0)
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(DuduStyle.muted)
+                    DuduLoadingRing(size: 16)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)

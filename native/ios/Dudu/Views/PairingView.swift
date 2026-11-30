@@ -166,7 +166,7 @@ struct PairingView: View {
                 Task { await pairComputer(link) }
             } label: {
                 HStack(spacing: 9) {
-                    if isPairing { ProgressView().tint(.white) }
+                    if isPairing { DuduLoadingRing(color: .white) }
                     Text(L10n.text("连接"))
                         .font(.system(size: 15, weight: .semibold))
                 }

@@ -54,7 +54,7 @@ const INBOX_DESCRIPTIONS = {
   done: 'Mark one or several records handled, only as the owner requested.',
   delete: 'Delete one or several records, retaining source deduplication. Only at the owner request.',
   restore: 'Restore deleted records or undo the handled mark.',
-  share: 'Forward records through the actual inbox service. to=session sends source, sender, time and context to the issue agent; to=issue adds a source note. Only a successful delivery associates the records and moves them to Done. Never substitute sessions_send or manually copy the record.',
+  share: 'Forward records through the actual inbox service. to=session sends source, sender, time and context to the issue agent, with any optional note above the records in the same message; to=issue adds a source note. Only a successful delivery associates the records and moves them to Done. Never substitute sessions_send or manually copy the record.',
   link: 'Associate a record with the issue just created from it; preserve its sourceRef from inbox/get.',
   complete: 'Collect more context for this record in the background. Read inbox/get for completion and any error.',
   update: 'Rename or edit a saved record at the owner request, preserving source identity, issue association and handling marks. Does not edit the external source.',

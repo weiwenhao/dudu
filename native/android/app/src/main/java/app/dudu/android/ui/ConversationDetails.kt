@@ -3,6 +3,7 @@ package app.dudu.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.horizontalScroll
@@ -24,6 +25,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import app.dudu.android.*
 import app.dudu.android.R
 import app.dudu.android.data.*
@@ -31,6 +34,7 @@ import org.json.JSONObject
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.content.ClipData
@@ -90,17 +94,20 @@ fun DeliveredFilesScreen(route: Route, state: UiState, model: DuduViewModel) {
 @Composable
 fun FilesScreen(route: Route, state: UiState, model: DuduViewModel) {
     val actions = rememberActions()
-    var result by remember { mutableStateOf<JSONObject?>(null) }
     var copied by remember { mutableStateOf(false) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val id = route.params.nullableString("id") ?: state.session?.id
     val path = route.target.orEmpty()
     val reading = route.params.optBoolean("file")
-    LaunchedEffect(actions.revision) {
-        if (id != null) actions.run { result = model.request(if (reading) "files.read" else "files.list", json("id" to id, "path" to path)) }
+    var result by remember(state.computerId, id, path, reading) { mutableStateOf<JSONObject?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(actions.revision, id, path, reading, state.computerId, model.connectionRevision, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (id != null) actions.read { result = model.read(if (reading) "files.read" else "files.list", json("id" to id, "path" to path)) }
+        }
     }
-    Page(if (reading) result?.optString("name") ?: route.title else "", model::backRoute, actions,
+    Page(if (reading) result?.optString("name") ?: route.title else "", model::backRoute,
         background = MaterialTheme.colorScheme.surface, top = {
         if (reading) IconButton(onClick = { scope.launch {
             clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("", result?.optString("text").orEmpty()))); copied = true
@@ -108,6 +115,7 @@ fun FilesScreen(route: Route, state: UiState, model: DuduViewModel) {
     }) {
         if (id == null) Text(w("打开会话后查看项目文件"), Modifier.padding(20.dp))
         else if (reading) {
+            ReadStatus(loaded = result != null)
             result?.let { file -> SelectionContainer {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())
                     .padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -136,7 +144,8 @@ fun FilesScreen(route: Route, state: UiState, model: DuduViewModel) {
                     fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             HorizontalDivider(thickness = .5.dp)
-            LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp)) {
+            ReadStatus(loaded = result != null)
+            if (result != null) LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp)) {
                 items(result?.rows("entries").orEmpty(), key = { it.getString("path") }) { entry ->
                     Surface(onClick = { model.navigate(Route("files", entry.getString("name"), entry.getString("path"),
                         json("id" to id, "file" to !entry.optBoolean("isDirectory")))) }, color = MaterialTheme.colorScheme.surface) {
@@ -160,15 +169,15 @@ fun FilesScreen(route: Route, state: UiState, model: DuduViewModel) {
 @Composable
 fun DetailScreen(route: Route, state: UiState, model: DuduViewModel) {
     val actions = rememberActions()
-    var result by remember { mutableStateOf<JSONObject?>(null) }
     val texts = remember { mutableStateMapOf<String, String>() }
     val offsets = remember { mutableStateMapOf<String, Int>() }
     var query by remember { mutableStateOf("") }
     val session = state.session ?: return
-    fun load(section: String? = null) = actions.run {
+    var result by remember(state.computerId, session.id, route) { mutableStateOf<JSONObject?>(null) }
+    suspend fun load(section: String? = null) = actions.read {
         val params = route.params.copyJson().put("id", route.params.nullableString("id") ?: session.id)
         if (section != null) offsets[section]?.let { params.put("${section}Offset", it) }
-        val next = model.request("session.${route.name}", params)
+        val next = model.read("session.${route.name}", params)
         result = next
         if (route.name in listOf("changes", "diff")) DuduLog.record("conversation.${route.name}.loaded",
             counts = mapOf("rowCount" to if (route.name == "changes") next.rows("files").size.toLong()
@@ -182,7 +191,11 @@ fun DetailScreen(route: Route, state: UiState, model: DuduViewModel) {
             if (page.isNull("nextOffset")) offsets.remove(field) else offsets[field] = page.getInt("nextOffset")
         }
     }
-    LaunchedEffect(actions.revision) { load() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(actions.revision, route, session.id, model.connectionRevision, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { load() }
+    }
     val resize = LocalSheetHeight.current
     val matching = result?.rows("files").orEmpty().withIndex().filter {
         "${it.value.optString("display")} ${it.value.optString("path")}".contains(query.trim(), true)
@@ -194,12 +207,13 @@ fun DetailScreen(route: Route, state: UiState, model: DuduViewModel) {
         result?.nullableString(if (route.name == "diff") "display" else "name")
             ?: when (route.name) { "changes", "diff" -> w("已编辑文件"); else -> w("查看详情") }
     },
-        model::backRoute, actions, nested = route.name == "diff", background = MaterialTheme.colorScheme.surface) {
+        model::backRoute, nested = route.name == "diff", background = MaterialTheme.colorScheme.surface) {
         if (route.name == "changes") Box(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
             SearchField(query, w("搜索文件")) { query = it }
         }
-        if (route.name == "diff") DiffContent(result)
-        else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        ReadStatus(loaded = result != null)
+        if (result != null && route.name == "diff") DiffContent(result)
+        else if (result != null) LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             when (route.name) {
                 "tool" -> {
                     listOf("input", "output", "metadata").forEach { field ->
@@ -210,7 +224,7 @@ fun DetailScreen(route: Route, state: UiState, model: DuduViewModel) {
                                 Text(texts[field].orEmpty().ifEmpty { "—" }, Modifier.padding(horizontal = 20.dp),
                                     fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp)
                             } }
-                            if (offsets[field] != null) item { TextButton(onClick = { load(field) }, enabled = !actions.busy,
+                            if (offsets[field] != null) item { TextButton(onClick = { scope.launch { load(field) } }, enabled = !actions.busy,
                                 modifier = Modifier.fillMaxWidth()) { Text(w("加载更多")) } }
                         }
                     }
@@ -240,69 +254,98 @@ fun DetailScreen(route: Route, state: UiState, model: DuduViewModel) {
 }
 
 @Composable
+private fun ColumnScope.ReadStatus(loaded: Boolean) {
+    if (!loaded) ListLoading(Modifier.weight(1f).fillMaxWidth())
+}
+
+@Composable
 fun ActivityScreen(route: Route, state: UiState, model: DuduViewModel) {
     val actions = rememberActions()
-    var result by remember { mutableStateOf(json()) }
+    val stopping = rememberActions()
     val session = state.session ?: return
     val jobs = route.target == "jobs"
     val jobId = route.params.nullableString("jobId")
+    var result by remember(state.computerId, session.id, jobs, jobId) { mutableStateOf(json()) }
     val locale = appLocale()
-    var completedOpen by remember { mutableStateOf<Boolean?>(null) }
-    val members = result.rows("members")
-    val others = members.drop(1)
-    val finished = others.filter { it.optString("state") == "completed" }
-    val states = listOf("working", "blocked", "failed", "idle")
-    val groups = states.mapNotNull { status ->
-        val rows = others.filter { if (status == "idle") it.optString("state") !in listOf("working", "blocked", "failed", "completed")
-            else it.optString("state") == status }
-        rows.takeIf { it.isNotEmpty() }?.let { status to it }
-    }
-    val finishedIsOpen = completedOpen ?: groups.isEmpty()
-    val jobRows = result.rows("jobs").sortedWith(compareByDescending<JSONObject> {
-        it.optString("status") in listOf("running", "stopping")
-    }.thenBy { if (it.optString("status") in listOf("running", "stopping")) it.optLong("startedAt")
+    var expandedTaskId by remember(state.computerId, session.id) { mutableStateOf<String?>(null) }
+    val subagents = result.rows("members").subagentMembers(session.id)
+    val sharedTasks = result.rows("tasks")
+    var contentHeight by remember { mutableIntStateOf(300) }
+    val jobRows = result.rows("jobs").sortedWith(compareByDescending<JSONObject> { it.isLiveJob() }
+        .thenBy { if (it.isLiveJob()) it.optLong("startedAt")
         else -it.optLong("finishedAt", it.optLong("startedAt")) })
     val resize = LocalSheetHeight.current
-    LaunchedEffect(result, finishedIsOpen, jobId) {
-        val height = if (jobs) 118 + jobRows.size * 58 else 182 + groups.sumOf { 44 + it.second.size * 58 } +
-            if (finished.isNotEmpty()) 66 + if (finishedIsOpen) 10 + finished.size * 58 else 0 else 0
-        resize(if (jobId != null) 600 else height.coerceIn(248, 600))
+    LaunchedEffect(result, contentHeight, jobId) {
+        val height = if (jobs) 118 + jobRows.size * 58 else 106 + contentHeight
+        resize(if (jobId != null) 600 else height.coerceIn(if (jobs) 248 else 200, 600))
     }
-    fun read() = actions.run {
-        result = model.request(if (jobId != null) "session.job.output" else if (jobs) "session.jobs" else "session.team",
-            json("id" to session.id).apply {
-                jobId?.let { put("jobId", it) }
-                session.raw.optJSONObject("session")?.optJSONObject("subagent")?.let { if (!jobs) put("subagent", it) }
-            })
+    suspend fun read() {
+        result = when {
+            jobId != null -> model.read("session.job.output", json("id" to session.id, "jobId" to jobId))
+            jobs -> model.read("session.jobs", json("id" to session.id))
+            else -> model.read("session.team", session.teamParameters())
+        }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(actions.revision, session.watchId, lifecycle) {
+    LaunchedEffect(actions.revision, session.watchId, state.connected, model.connectionRevision, route.target, jobId, lifecycle) {
+        if (!state.connected) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                if (!actions.busy) read()
+            actions.error = null
+            while (actions.error == null) {
+                if (!actions.busy) {
+                    actions.busy = true
+                    try {
+                        read()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        val code = (error as? ApiFailure)?.code ?: "CONNECTION_FAILED"
+                        DuduLog.failure("session.activity.read.fail", error)
+                        if (!isConnectionProblem(code)) actions.error = code
+                    } finally {
+                        actions.busy = false
+                    }
+                }
+                if (jobId != null && result.optJSONObject("job")?.isLiveJob() == false) break
                 delay(3000)
-                if (actions.error != null) break
-                if (jobId != null && result.optJSONObject("job")?.optString("status")?.let { it !in listOf("running", "stopping") } == true) break
             }
         }
     }
     // A job that runs counts its time every second while the page is in front, as the iPhone's `TimelineView(.periodic(by: 1))`; the list itself is read every 3 s.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val live = (jobRows + listOfNotNull(result.optJSONObject("job"))).any { it.optString("status") in listOf("running", "stopping") }
+    val live = subagents.any { it.subagentRunning() } || jobRows.any { it.isLiveJob() } ||
+        result.optJSONObject("job")?.isLiveJob() == true
     LaunchedEffect(live, lifecycle) {
         if (!live) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) { now = System.currentTimeMillis(); delay(1000) }
         }
     }
-    fun open(member: JSONObject) {
-        model.openSession(member.getString("id"), member.optString("name"),
+    fun open(member: JSONObject, title: String) {
+        model.openSession(member.getString("id"), title,
             subagent = member.optJSONObject("session")?.optJSONObject("subagent"))
     }
-    Page(if (jobs) w("后台任务") else w("智能体团队"), model::backRoute, actions,
+    val subagentTitle = w("子智能体")
+    Page(if (jobs) w("后台任务") else subagentTitle, model::backRoute,
+        count = subagents.size.takeIf { !jobs && result.optJSONArray("members") != null },
         nested = jobId != null) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
-            if (jobId != null) {
+        if (!jobs) {
+            if (actions.error == null || result.has("members")) SubagentsContent(
+                members = subagents, tasks = sharedTasks,
+                loaded = result.optJSONArray("members") != null, now = now,
+                expandedTaskId = expandedTaskId,
+                expand = { expandedTaskId = if (expandedTaskId == it) null else it },
+                open = { member ->
+                    open(member, member.nullableString("name")?.trim()?.takeIf(String::isNotEmpty) ?: subagentTitle)
+                },
+                measured = { contentHeight = it },
+            )
+        } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+            val loaded = result.has(if (jobId != null) "job" else "jobs")
+            if (!loaded) item {
+                ListLoading(Modifier.fillParentMaxSize())
+            }
+            if (jobId != null && loaded) {
                 val job = result.optJSONObject("job")
                 item {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(22.dp)) {
@@ -331,20 +374,28 @@ fun ActivityScreen(route: Route, state: UiState, model: DuduViewModel) {
                             }
                         }
                         if (job?.optString("status") in listOf("running", "stopping")) InsetCard {
-                            Surface(onClick = { actions.run {
-                                model.request("session.job.stop", json("id" to session.id, "jobId" to jobId)); actions.refresh()
-                            } }, enabled = !actions.busy && job?.optString("status") != "stopping", color = MaterialTheme.colorScheme.surface) {
+                            Surface(onClick = { stopping.run {
+                                try {
+                                    model.request("session.job.stop", json("id" to session.id, "jobId" to jobId))
+                                } catch (error: Exception) {
+                                    if (error is CancellationException) throw error
+                                    DuduLog.failure("session.job.stop.fail", error)
+                                } finally {
+                                    actions.refresh()
+                                }
+                            } }, enabled = !stopping.busy && !actions.busy && job?.optString("status") != "stopping", color = MaterialTheme.colorScheme.surface) {
                                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
-                                    Glyph(DuduGlyphs.jobStop, size = 14, tint = MaterialTheme.colorScheme.error)
+                                    if (stopping.busy) RunningMark(14, color = chatSecondary())
+                                    else Glyph(DuduGlyphs.jobStop, size = 14, tint = MaterialTheme.colorScheme.error)
                                     Text(w("停止"), fontSize = 16.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
                     }
                 }
-            } else if (jobs) {
-                if (jobRows.isEmpty() && !actions.busy && actions.error == null) item {
+            } else if (jobs && loaded) {
+                if (jobRows.isEmpty() && result.has("jobs")) item {
                     Column(Modifier.fillMaxWidth().heightIn(min = 160.dp), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) {
                         Glyph(DuduGlyphs.stateWorking, size = 26, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -364,66 +415,147 @@ fun ActivityScreen(route: Route, state: UiState, model: DuduViewModel) {
                         }
                     }
                 }
-            } else {
-                members.firstOrNull()?.let { member -> item {
-                    InsetCard {
-                        Surface(onClick = { open(member) }, enabled = member.optBoolean("canOpen"), color = MaterialTheme.colorScheme.surface) {
-                            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                val agent = member.optJSONObject("session")?.nullableString("agent")
-                                    ?: session.raw.optJSONObject("session")?.nullableString("agent")
-                                if (agent != null) AgentLogo(agent, 26) else Glyph(DuduGlyphs.model, size = 24)
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(agent?.let(::agentName) ?: member.optString("name"), fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val modelId = member.nullableString("modelId")
-                                    val modelName = state.catalog.rows("models").find { it.optString("id") == modelId }?.optString("name") ?: modelId
-                                    Text(listOfNotNull(w("主智能体"), modelName).joinToString(" · "),
-                                        fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                ActivityMark(member.optString("state"))
-                            }
-                        }
-                    }
-                } }
-                groups.forEach { (status, group) ->
-                    item { Row(Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(activityStatus(status), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(group.size.toString(), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } }
-                    items(group, key = { it.getString("id") }) { member -> GroupRow(member === group.first(), member === group.last(), inset = 0) {
-                        ActivityRow(member.optString("name"), { open(member) }, enabled = member.optBoolean("canOpen"),
-                            leading = { ActivityMark(status) })
-                    } }
-                }
-                if (finished.isNotEmpty()) {
-                    item { InsetCard(Modifier.padding(top = 14.dp)) {
-                        ActivityRow(w("已完成"), { completedOpen = !finishedIsOpen }, leading = { ActivityMark("completed") }) {
-                            Text(finished.size.toString(), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Glyph(if (finishedIsOpen) DuduGlyphs.down else DuduGlyphs.right, size = 16,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } }
-                    if (finishedIsOpen) {
-                        item { Spacer(Modifier.height(10.dp)) }
-                        items(finished, key = { it.getString("id") }) { member -> GroupRow(member === finished.first(), member === finished.last(), inset = 0) {
-                            ActivityRow(member.optString("name"), { open(member) }, enabled = member.optBoolean("canOpen"))
-                        } }
-                    }
-                }
             }
         }
     }
 }
 
 @Composable
-private fun ActivityRow(title: String, action: () -> Unit, enabled: Boolean = true,
+private fun SubagentsContent(
+    members: List<JSONObject>, tasks: List<JSONObject>, loaded: Boolean, now: Long,
+    expandedTaskId: String?, expand: (String) -> Unit, open: (JSONObject) -> Unit, measured: (Int) -> Unit,
+) {
+    val density = LocalDensity.current
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+        Column(Modifier.fillMaxWidth().onSizeChanged {
+            measured(with(density) { it.height.toDp().value.toInt() })
+        }) {
+            if (!loaded) ActivityLoadingCard()
+            else if (members.isEmpty()) ActivityEmptyCard(w("暂无子智能体"))
+            else InsetCard {
+                members.forEachIndexed { index, member ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(start = 48.dp, end = 16.dp),
+                        thickness = .5.dp, color = chatBorder())
+                    val title = member.nullableString("name")?.trim()?.takeIf(String::isNotEmpty) ?: w("子智能体")
+                    Surface(onClick = { open(member) }, enabled = member.optBoolean("canOpen"),
+                        color = MaterialTheme.colorScheme.surface) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SubagentMark(member.subagentRunning(), member.subagentCompleted())
+                            Text(title, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            member.subagentElapsed(now)?.let { elapsed ->
+                                Text(subagentDuration(elapsed), fontSize = 12.sp, color = chatTertiary(), maxLines = 1,
+                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
+                            }
+                            if (member.optBoolean("canOpen")) Glyph(DuduGlyphs.right, size = 14, tint = chatTertiary())
+                        }
+                    }
+                }
+            }
+            Row(Modifier.padding(start = 16.dp, top = 25.dp, bottom = 18.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Glyph(DuduGlyphs.listTodo, size = 18, tint = chatTertiary())
+                Text(w("共享任务"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                if (loaded) Text(sharedTasksProgress(tasks), fontSize = 13.sp, color = chatTertiary())
+            }
+            if (!loaded) ActivityLoadingCard()
+            else if (tasks.isEmpty()) ActivityEmptyCard(w("暂无共享任务"))
+            else InsetCard {
+                tasks.forEachIndexed { index, task ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(start = 48.dp, end = 16.dp),
+                        thickness = .5.dp, color = chatBorder())
+                    val expanded = task.optString("id") == expandedTaskId
+                    Surface(onClick = { expand(task.getString("id")) }, color = MaterialTheme.colorScheme.surface) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SubagentMark(task.optString("status") == "in_progress", task.optString("status") == "completed",
+                                blocked = task.sharedTaskBlocked())
+                            Text(task.optString("subject"), Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Glyph(if (expanded) DuduGlyphs.up else DuduGlyphs.down, size = 16, tint = chatTertiary())
+                        }
+                    }
+                    if (expanded) Column(Modifier.padding(start = 48.dp, end = 16.dp, top = 4.dp, bottom = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(w("负责人"), fontSize = 12.sp, color = chatTertiary())
+                            Text(task.nullableString("ownerName") ?: task.nullableString("ownerId") ?: w("未分配"),
+                                fontSize = 13.sp, color = chatSecondary())
+                        }
+                        task.nullableString("description")?.takeIf(String::isNotEmpty)?.let {
+                            Text(it, fontSize = 14.sp, color = chatSecondary())
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ActivityEmptyCard(title: String) {
+    InsetCard {
+        Box(Modifier.fillMaxWidth().heightIn(min = 58.dp), contentAlignment = Alignment.Center) {
+            Text(title, fontSize = 15.sp, color = chatTertiary())
+        }
+    }
+}
+
+@Composable
+private fun ActivityLoadingCard() {
+    InsetCard {
+        Box(Modifier.fillMaxWidth().height(116.dp), contentAlignment = Alignment.Center) {
+            RunningMark(20, color = chatTertiary())
+        }
+    }
+}
+
+@Composable
+private fun SubagentMark(running: Boolean, completed: Boolean, blocked: Boolean = false) {
+    Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+        if (running) RunningMark(14, color = chatSecondary())
+        else Canvas(Modifier.size(6.dp)) {
+            drawCircle(if (completed) Color(0xFF22C55E) else if (blocked) Color(0xFFF59E0B) else Color(0xFF9CA3AF))
+        }
+    }
+}
+
+@Composable
+private fun sharedTasksProgress(tasks: List<JSONObject>): String {
+    val completed = tasks.count { it.optString("status") == "completed" }
+    val running = tasks.count { it.optString("status") == "in_progress" }
+    val pending = tasks.size - completed - running
+    return listOfNotNull(
+        completed.takeIf { it > 0 }?.let { w("{0} 已完成").replace("{0}", it.toString()) },
+        running.takeIf { it > 0 }?.let { w("{0} 进行中").replace("{0}", it.toString()) },
+        pending.takeIf { it > 0 }?.let { w("{0} 待处理").replace("{0}", it.toString()) },
+    ).joinToString(" · ")
+}
+
+@Composable
+private fun subagentDuration(milliseconds: Long): String {
+    val seconds = (milliseconds / 1000).coerceAtLeast(0)
+    return (if (seconds >= 3600) w("{0}小时").replace("{0}", (seconds / 3600).toString()) else "") +
+        (if (seconds >= 60) w("{0}分").replace("{0}", (seconds % 3600 / 60).toString()) else "") +
+        w("{0}秒").replace("{0}", (seconds % 60).toString())
+}
+
+@Composable
+private fun ActivityRow(title: String, action: () -> Unit, enabled: Boolean = true, subtitle: String? = null,
     leading: (@Composable () -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
     Surface(onClick = action, enabled = enabled, color = MaterialTheme.colorScheme.surface) {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             leading?.let { Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { it() } }
-            Text(title, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                subtitle?.let {
+                    Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }
+            }
             trailing()
         }
     }
@@ -459,14 +591,4 @@ private fun ActivityMark(state: String, size: Int = 18) {
         "blocked" -> Glyph(DuduGlyphs.stateBlocked, size = size)
         else -> Glyph(DuduGlyphs.stateIdle, size = size, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-}
-
-@Composable
-private fun activityStatus(value: String) = when (value) {
-    "working", "running", "stopping" -> w("工作中")
-    "completed" -> w("已完成")
-    "blocked" -> w("需要你")
-    "failed" -> w("失败")
-    "killed" -> w("已停止")
-    else -> w("空闲中")
 }

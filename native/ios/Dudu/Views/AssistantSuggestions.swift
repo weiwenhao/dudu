@@ -30,7 +30,7 @@ struct AssistantSuggestions: View {
                 LazyVStack(spacing: 0) {
                     if completion.candidates.isEmpty {
                         if completion.status == .loading {
-                            ProgressView().tint(DuduStyle.muted)
+                            DuduLoadingRing()
                                 .frame(maxWidth: .infinity, minHeight: 60)
                         } else {
                             Text(completion.status == .failed ? L10n.text("连接暂时不可用。") : completion.query?.kind == .issue ? L10n.text("没有事项") : L10n.text("还没有技能"))

@@ -170,6 +170,7 @@ private extension AssistantQuickSheetState {
         return ConversationAccess(
             target: DraftTarget(computerID: target.computerID, sessionID: session),
             connected: isCurrent(store) && store.status == .connected,
+            isCurrent: { self.isCurrent(store) },
             request: { _, _ in throw DuduFailure.remote("UNSUPPORTED") },
             loadImage: { attachment, _, fullSize in await self.image(attachment, of: issue, fullSize: fullSize, using: store) }
         )
@@ -210,15 +211,17 @@ struct AssistantTodoSheet: View {
     let onReply: (GroupIssue) -> Void
     let onOpenIssue: (BoardIssue) -> Void
     @Environment(\.scenePhase) private var scenePhase
+    @State private var retryRevision = 0
 
     private struct Reading: Equatable {
         var connection: Int
         var active: Bool
+        var retry: Int
     }
 
     var body: some View {
         list
-        .task(id: Reading(connection: store.connectionRevision, active: scenePhase == .active)) {
+        .task(id: Reading(connection: store.connectionRevision, active: scenePhase == .active, retry: retryRevision)) {
             guard scenePhase == .active else { return }
             await model.refresh(state, using: store)
         }
@@ -231,12 +234,13 @@ struct AssistantTodoSheet: View {
     private var list: some View {
         QuickSheetPage(
             title: L10n.text("待办"), count: model.loading ? nil : model.total, onClose: onClose, centersTitle: true,
+            loading: model.loading,
             scrollID: $state.scrollID,
             actions: {}, filters: {}
         ) {
             VStack(spacing: 0) {
                 if model.loading {
-                    ProgressView().tint(DuduStyle.chatSecondary).frame(maxWidth: .infinity, minHeight: 82)
+                    Color.clear.frame(height: 82)
                 } else if model.issues.isEmpty, model.failure == nil {
                     Text(L10n.text("没有事项"))
                         .font(.system(size: 15)).foregroundStyle(DuduStyle.muted)
@@ -263,16 +267,17 @@ struct AssistantTodoSheet: View {
                     .scrollTargetLayout()
                     .background(Color.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     if let cursor = model.nextCursor {
-                        ProgressView()
-                            .tint(DuduStyle.chatSecondary)
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                        Color.clear
+                            .frame(height: 1)
                             .id(cursor)
                             .onScrollVisibilityChange(threshold: 0.1) { visible in
                                 if visible { Task { await model.refresh(state, using: store, more: true) } }
                             }
                     }
                 }
-                if let failure = model.failure { ConversationFailureView(message: failure).padding(14) }
+                if model.failure != nil {
+                    ConversationFailureView { retryRevision += 1 }.padding(14)
+                }
             }
         } footer: {}
     }

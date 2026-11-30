@@ -85,12 +85,38 @@ export async function sampleResponses(root) {
     };
     const settings = createNativeSettings({ call: async (action) => ({ status: 200, body: data[action] ?? { outcome: 'success' } }) });
     const page = async (section, target) => (await settings.dispatch('settings.page', { section, ...(target ? { target } : {}) })).page;
+    const { createNativeSessionActivity } = await load('host/native-session-activity.mjs');
+    const activity = createNativeSessionActivity({
+      fail, streamHandle: (stream) => stream,
+      rowOf: async (id) => ({ sessionId: id, running: id === 'child' }),
+      summaryOf: (row) => ({
+        id: row.sessionId, title: row.title ?? row.sessionId, updatedAt: NOW,
+        status: row.running ? 'running' : 'idle',
+      }),
+      remote: { call: async (method, { sessionId }) => {
+        if (method !== 'session/projections') fail('UNSUPPORTED');
+        return { values: sessionId === 'parent' ? {
+          subagentCatalog: [{ id: 'child', mode: 'one-shot', label: 'Check', activity: 'running' }],
+          agentTeam: { enabled: true, tasks: [
+            { id: 'task', subject: 'Check', description: 'Check the results', status: 'in_progress',
+              ownerId: 'child', ready: true },
+          ] },
+        } : { subagentTiming: { settledMs: 1000, active: { since: NOW - 2000, through: NOW - 1000 } } } };
+      } },
+    });
 
+    const forwardContext = { client: { capabilities: ['inbox.forward-note'] } };
+    const forwardTargets = await board.dispatch('issue.pick', { withSession: true }, forwardContext);
     return {
+      'session.team': await activity.dispatch('session.team', { id: 'parent' }),
       'board.list (the chat list)': await board.dispatch('board.list', { layout: 'chat', tab: 'all', filterData: true }),
       'issue.get': await board.dispatch('issue.get', { id: assigned.id }),
       'inbox.list': await board.dispatch('inbox.list', { tab: 'todo' }),
       'inbox.get': await board.dispatch('inbox.get', { id: record.id }),
+      'issue.pick (forwarding)': forwardTargets,
+      ...(forwardTargets.forwardNote ? { 'inbox.forward': await board.dispatch('inbox.forward', {
+        ids: [record.id], issue: assigned.id, note: 'Please review this.',
+      }, forwardContext) } : {}),
       ...(search ? { 'search.query': await board.dispatch('search.query', { q: 'record' }) } : {}),
       'navigation.get': store.get(),
       'settings.page (general)': await page('general'),

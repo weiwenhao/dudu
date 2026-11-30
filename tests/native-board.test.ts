@@ -14,19 +14,23 @@ const NOW = new Date(2026, 10, 7, 12).getTime();
 const fail = (code: string) => { throw Object.assign(new Error(code), { code }); };
 const raw = (id: string, extra: any = {}) => ({ id, title: `来信 ${id}`, text: `${id} 的原文`, from: 'Alice', url: `https://mail.test/${id}`, ...extra });
 
-function world(t: any, { onResume, onAssign, onDelete, projects, sessionState, attachments }: { onResume?: (issue: any) => unknown; onAssign?: (issue: any) => unknown; onDelete?: (issue: any) => unknown; projects?: any; sessionState?: (key: string) => string | null; attachments?: any } = {}) {
+function world(t: any, { onResume, onAssign, onDelete, onForward, projects, sessionState, attachments }: {
+  onResume?: (issue: any) => unknown; onAssign?: (issue: any) => unknown; onDelete?: (issue: any) => unknown;
+  onForward?: (issue: number, text: string, origin: { sourceRecords: number[] }) => unknown;
+  projects?: any; sessionState?: (key: string) => string | null; attachments?: any;
+} = {}) {
   const issues = createIssues({ file: ':memory:', now: () => NOW, sessionState });
   t.after(() => issues.close());
   const api = createIssuesApi({ issues, onResume, onAssign, onDelete });
   const via = new Map([['lark', { id: 'lark-cli', via: 'lark' }]]);
   const collectors = () => ({ resolve: () => ({ outcome: 'success', collectors: [{ id: 'lark', name: '飞书', via: via.get('lark') }, { id: 'mail', name: '邮箱', via: null }] }) });
-  const inbox = createInboxApi({ issues, collectors, now: () => NOW, forward: async () => ({ outcome: 'success' }), fill: async () => ({ outcome: 'success', added: 0 }) });
+  const inbox = createInboxApi({ issues, collectors, now: () => NOW, forward: onForward ?? (async () => ({ outcome: 'success' })), fill: async () => ({ outcome: 'success', added: 0 }) });
   // DSH's attachment store is the one thing a test fakes: the plugin gives the board these three (host/dudu-plugin/index.mjs).
   const issueAttachments = createIssueAttachmentApi({ issues, attachments: () => attachments });
   const pictures = { available: () => issueAttachments.available(), save: (images: any[]) => issueAttachments.saveImages(images), stage: (id: number, refs: any[]) => issueAttachments.stage(id, refs) };
   const board = createNativeBoard({ issues: (action: string, body: any) => api.execute(action, body), inbox: (action: string, body: any) => inbox.execute(action, body), projects, pictures, fail });
   const ingest = (connector: string, list: any[]) => issues.inbox.ingest(connector, normalizeRecords(list).records).added;
-  const call = (method: string, params: any = {}) => board.dispatch(method, params);
+  const call = (method: string, params: any = {}, context?: { client: { capabilities: string[] } }) => board.dispatch(method, params, context);
   return { issues, api, inbox, call, ingest };
 }
 
@@ -36,7 +40,7 @@ test('the phone can ask for every one of these methods, and the bridge knows the
   for (const method of NATIVE_BOARD_METHODS) assert.ok(NATIVE_METHODS.includes(method), method);
   assert.deepEqual([...NATIVE_BOARD_METHODS], [
     'board.list', 'board.pin', 'board.read', 'issue.get', 'issue.delete', 'issue.update', 'issue.assign', 'issue.open', 'issue.pick', 'issue.options', 'issue.parents', 'issue.project.create', 'issue.label.create', 'issue.create',
-    'inbox.list', 'inbox.get', 'inbox.read', 'inbox.mark', 'inbox.share', 'inbox.complete',
+    'inbox.list', 'inbox.get', 'inbox.read', 'inbox.mark', 'inbox.share', 'inbox.complete', 'inbox.forward',
     'search.query',
   ]);
 });
@@ -555,6 +559,36 @@ test('sharing records to an issue, or to the session of one, says which issue an
   assert.equal(refused.code, 'no_session');
   await assert.rejects(call('inbox.share', { ids: [a.id], issue: 'x' }), { code: 'BAD_REQUEST' });
   await assert.rejects(call('inbox.share', { ids: [a.id], issue: plain.id, to: 'elsewhere' }), { code: 'BAD_REQUEST' });
+});
+
+test('forwarding with a note is opt-in and sends the note above all records in one message', async (t) => {
+  const deliveries: Array<{ issue: number, text: string, sourceRecords: number[] }> = [];
+  const { issues, call, ingest } = world(t, { onForward: (issue, text, { sourceRecords }) => {
+    deliveries.push({ issue, text, sourceRecords });
+    return { outcome: 'success' };
+  } });
+  const issue = issues.add({ title: '排查', project: { name: 'Dudu', path: '/p/dudu' }, agent: 'claude', session: 'dsh:abc' }).issue;
+  const ids = ingest('lark', [raw('a'), raw('b')]).map((record: any) => record.id);
+  const context = { client: { capabilities: ['inbox.forward-note'] } };
+  const legacy = await call('issue.pick', { withSession: true });
+  assert.deepEqual(await call('issue.pick', { withSession: true }, context), { ...legacy, forwardNote: true });
+  assert.equal(Object.hasOwn(legacy, 'forwardNote'), false);
+
+  const note = '先确认受影响的版本。\n再检查重连。';
+  const selected = { issue: issue.id, ids };
+  await assert.rejects(call('inbox.forward', { ...selected, note }), { code: 'UNSUPPORTED' });
+  assert.equal((await call('inbox.forward', { ...selected, note: '字'.repeat(20_000) }, context) as any).code, 'invalid_message');
+  assert.equal(deliveries.length, 0);
+  assert.equal((await call('inbox.forward', { ...selected, note: ` ${note}\n` }, context) as any).changed, 2);
+  assert.equal(deliveries.length, 1);
+  assert.deepEqual(deliveries[0].sourceRecords, ids);
+  assert.equal(deliveries[0].issue, issue.id);
+
+  await call('inbox.share', { ...selected, to: 'session' });
+  await call('inbox.forward', { ...selected, note: '  \n' }, context);
+  assert.match(deliveries[1].text, /a 的原文[\s\S]+b 的原文/u);
+  assert.equal(deliveries[0].text, `${note}\n\n${deliveries[1].text}`);
+  assert.equal(deliveries[2].text, deliveries[1].text);
 });
 
 test('a plugin whose issues are not open yet, and a request that is not an object, are answered the way the bridge answers', async () => {

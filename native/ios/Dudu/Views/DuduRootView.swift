@@ -34,6 +34,7 @@ struct DuduRootView: View {
     /// The subscription quota the gauge button at the top right of the board opens (read only when the sheet opens).
     @StateObject private var quota = QuotaModel()
     @State private var showsQuota = false
+    @State private var showsActivityMenu = false
     @State private var activityRequest: SessionActivityRequest?
     @State private var quickSheetRequest: AssistantQuickSheetState?
     @State private var returningQuickSheet: AssistantQuickSheetState?
@@ -315,6 +316,7 @@ struct DuduRootView: View {
             tasks.reset()
             quota.reset()
             showsQuota = false
+            showsActivityMenu = false
             activityRequest = nil
             quickSheetRequest = nil
             returningQuickSheet = nil
@@ -333,6 +335,7 @@ struct DuduRootView: View {
             pagePool.connectionChanged(to: key)
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { showsActivityMenu = false }
             if phase == .background { pagePool.discardReleasedPages() }
             // A board the phone wrote while it was woken in the background (`BoardWake`) is shown at once, before the connection is back.
             if phase == .active { Task { await board.adoptNewerSnapshot() } }
@@ -344,6 +347,7 @@ struct DuduRootView: View {
             pagePool.discardReleasedPages()
         }
         .onChange(of: store.selectedSession?.id) { _, id in
+            showsActivityMenu = false
             if activityRequest?.session.id != id { activityRequest = nil }
             if quickSheetRequest?.target.sessionID != id { quickSheetRequest = nil }
             if composerReply?.target.sessionID != id { composerReply = nil }
@@ -408,6 +412,7 @@ struct DuduRootView: View {
             }
         }
         .onChange(of: destination) { _, next in
+            showsActivityMenu = false
             DuduLog.record("conversation.mode", state: next.logState)
             if navigation.pages.isEmpty, !next.showsChat || !conversationFromBoard {
                 resetBoardTransition(showingBoard: next.target == .board)
@@ -434,6 +439,10 @@ struct DuduRootView: View {
     private var sidebarIsActive: Bool { isSidebarOpen && !drawerMotion.isMoving }
 
     private var isBoardTransitioning: Bool { boardMotion.isAnimating || pageMotion.isAnimating }
+
+    private var activityMenuIsVisible: Bool {
+        showsActivityMenu && destination.showsChat && !isSidebarOpen && !isBoardTransitioning && !store.isBlankSession
+    }
 
     private var boardPagePosition: BoardPagePosition {
         if HomeTab(target: navigation.root.target) != nil { return .board }
@@ -486,6 +495,16 @@ struct DuduRootView: View {
                 .accessibilityHidden(!isSidebarOpen)
                 .transition(.move(edge: .trailing))
                 .zIndex(4)
+            }
+        }
+        .accessibilityHidden(activityMenuIsVisible)
+        .overlay {
+            if activityMenuIsVisible, let session = store.selectedSession, let computer = store.activeComputer {
+                SessionActivityMenu(
+                    store: store, tasks: tasks, session: session, computerID: computer.id,
+                    dismiss: { showsActivityMenu = false }, open: openActivity
+                )
+                .id(pageConnectionKey)
             }
         }
         .animation(drawerAnimation, value: isSearchActive)
@@ -734,7 +753,7 @@ struct DuduRootView: View {
             // long history again, which could land scrolled past its end: a white screen.
             ChatView(
                 store: store,
-                isOverlayOpen: isSidebarOpen || drawerMotion.isMoving || presentedSheet != nil || activityRequest != nil || quickSheetRequest != nil || !destination.showsChat || conversationIsMoving,
+                isOverlayOpen: isSidebarOpen || drawerMotion.isMoving || presentedSheet != nil || activityMenuIsVisible || activityRequest != nil || quickSheetRequest != nil || !destination.showsChat || conversationIsMoving,
                 historyTopInset: DuduScrollEdges.usesSystemEffect ? 0 : safeTop + DuduLayout.toolbarHeight,
                 isPageTransitioning: conversationIsMoving || drawerMotion.isMoving,
                 presentationRequest: boardConversationPreparation?.id,
@@ -748,7 +767,7 @@ struct DuduRootView: View {
             .ignoresSafeArea(.container, edges: DuduScrollEdges.usesSystemEffect ? .bottom : .all)
             .allowsHitTesting(destination.showsChat)
             .accessibilityHidden(!destination.showsChat)
-            .environment(\.conversationIsCovered, isSidebarOpen || drawerMotion.isMoving || quickSheetRequest != nil || !destination.showsChat || conversationIsMoving)
+            .environment(\.conversationIsCovered, isSidebarOpen || drawerMotion.isMoving || activityMenuIsVisible || quickSheetRequest != nil || !destination.showsChat || conversationIsMoving)
             // A row of a todo card in 嘟嘟's chat opens its issue, as a row of the board does.
             .environment(\.openQuickCardIssue, { issue in Task { await openIssue(issue) } })
             // The issue's explicit conversation action opens its ordinary session; the three shortcuts present sheets.
@@ -979,7 +998,9 @@ struct DuduRootView: View {
     }
 
     private func boardConversationTitle(for page: MainDestination) -> String? {
-        if page.showsChat, store.selectedSession?.subagent != nil { return store.selectedSession?.title }
+        if page.showsChat, let session = store.selectedSession, session.subagent != nil {
+            return subagentDisplayName(session.title, id: session.id)
+        }
         guard page.showsChat, conversationChromeIsFromBoard else { return nil }
         guard !store.isAssistantConversation else { return nil }
         return board.openedIssue(for: store.selectedSession)?.title ?? store.selectedSession?.title
@@ -1127,6 +1148,7 @@ struct DuduRootView: View {
         if isBoardSearching {
             SearchView(
                 model: boardSearch, board: board, collector: collector, tasks: tasks, store: store,
+                isActive: navigation.root.target == .board && homeTab == .board && !isSidebarOpen && !isBoardTransitioning,
                 onClose: closeBoardSearch,
                 onOpenConversation: openSearchedConversation,
                 onOpenIssue: { id in Task { await openIssueConversation(id: id) } },
@@ -1217,32 +1239,15 @@ struct DuduRootView: View {
     @ViewBuilder
     private var conversationMenu: some View {
         if store.selectedSession != nil, !store.isBlankSession {
-            Menu {
-                Button {
-                    openActivity(.team)
-                } label: {
-                    Label { Text(L10n.text("智能体团队")) } icon: { DuduIcon(.team, size: 20) }
-                }
-                Button {
-                    openActivity(.jobs)
-                } label: {
-                    Label { Text(L10n.text("后台任务")) } icon: { DuduIcon(.stateWorking, size: 20) }
-                }
-                Button {
-                    openActivity(.tasks)
-                } label: {
-                    Label { Text(L10n.text("定时任务")) } icon: { DuduIcon(.schedule, size: 20) }
-                }
+            Button {
+                showsActivityMenu.toggle()
             } label: {
                 DuduIcon(.options, size: 22)
                     .foregroundStyle(DuduStyle.ink)
                     .frame(width: DuduLayout.toolbarButtonSize, height: DuduLayout.toolbarButtonSize)
-                    .duduGlass(in: Circle(), interactive: true)
                     .contentShape(Circle())
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
+            .buttonStyle(DuduGlassButtonStyle())
             .accessibilityLabel(L10n.text("更多"))
             .accessibilityIdentifier("conversation.menu")
         } else {

@@ -356,6 +356,7 @@ internal val english = mapOf(
     "事项没能加载" to "Could not load issues",
     "最近会话" to "Recent conversations",
     "转发给" to "Forward to",
+    "留言" to "Add a note",
     "已选 {0} 条" to "Selected: {0}",
     "已暂停的目标" to "Paused goal",
     "受阻的目标" to "Blocked goal",
@@ -664,7 +665,12 @@ internal val english = mapOf(
     "按住说话" to "Hold to speak",
     "松手取消" to "Release to cancel",
     "正在识别…" to "Recognizing…",
-    "松手发送，上移取消" to "Release to send, slide up to cancel"
+    "松手发送，上移取消" to "Release to send, slide up to cancel",
+    "共享任务" to "Shared tasks",
+    "暂无子智能体" to "No subagents",
+    "暂无共享任务" to "No shared tasks",
+    "负责人" to "Owner",
+    "未分配" to "Unassigned"
 )
 internal val englishSingular = mapOf<String, String>(
     "每 {0} 分钟" to "Every {0} minute",

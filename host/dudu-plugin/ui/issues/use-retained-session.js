@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { abortable } from '../lib/abortable.js';
+import { retrySessionLoad } from '../lib/startup-grace.js';
 
 /** Importing a native TUI session changes its stored key, while the retained DSH conversation stays the same. */
 export function retainedSessionIdentity(issue, attempt, current = null) {
@@ -10,51 +10,62 @@ export function retainedSessionIdentity(issue, attempt, current = null) {
 
 /** Own only the visible preview reference; the host-history cache owns its separate reference. */
 export function watchRetainedSession(issue, resolve, actions, receive, { cached = true } = {}) {
-  let active = true;
   let retained;
   let sessionId;
-  let stage = 'resume';
+  let stage;
   const began = Date.now();
   const controller = new AbortController();
   const release = () => { retained?.release(); retained = undefined; };
-  const publish = () => receive({ reference: retained, failed: false });
-  void (async () => {
+  // No titles, prompts, paths or raw upstream error text go into the renderer diagnostic.
+  const report = (error) => {
+    try {
+      actions.sessionOpenFailed?.({
+        stage, issueId: issue.id,
+        ...(/^[A-Za-z0-9_-]{1,160}$/.test(sessionId ?? '') ? { sessionId } : {}),
+        elapsedMs: Math.max(0, Date.now() - began),
+        reason: error?.name === 'TimeoutError' ? 'timeout' : error?.name === 'AbortError' ? 'cancelled' : 'open_failed',
+      });
+    } catch { /* Diagnostics must not affect loading. */ }
+  };
+  const publish = () => receive({ reference: retained ?? null, failed: false });
+  void retrySessionLoad(async (signal, attempt) => {
+    stage = 'resume';
+    sessionId = undefined;
     try {
       // Only a ready generation in DSH's live unarchived set can be shown now.
-      retained = cached ? actions.retainCachedSession?.(issue) : undefined;
-      if (retained) publish();
+      if (cached && attempt === 0) {
+        retained = actions.retainCachedSession?.(issue);
+        if (retained) publish();
+      }
       // Resume still records the owner's touch and checks the current assignment.
-      const target = await abortable(resolve(issue, { signal: controller.signal }), controller.signal);
-      if (!active) return;
+      const target = await resolve(issue, { signal });
+      signal.throwIfAborted();
       sessionId = target.sessionId;
       stage = 'history';
-      if (retained?.sessionId === target.sessionId) await abortable(retained.ready, controller.signal);
+      if (retained?.sessionId === target.sessionId) await retained.ready;
       else {
-        const next = await actions.retainSession(target, { signal: controller.signal, issue, onStage: (value) => { stage = value; } });
-        if (!active) { next.release(); return; }
+        const next = await actions.retainSession(target, { signal, issue, onStage: (value) => { stage = value; } });
+        if (signal.aborted) { next.release(); signal.throwIfAborted(); }
         release();
         retained = next;
         publish();
       }
     } catch (error) {
-      if (active) {
+      if (!signal.aborted && retained) {
+        // A failed restore can no longer vouch for a cached composer while the next attempt waits.
         release();
-        // DSH owns opening/reconnect and reports actual failures. A large cold log can legitimately
-        // take longer than fifteen seconds; elapsed time must not permanently discard its result.
-        // No titles, prompts, paths or raw upstream error text go into the renderer diagnostic.
-        try {
-          actions.sessionOpenFailed?.({
-            stage, issueId: issue.id,
-            ...(/^[A-Za-z0-9_-]{1,160}$/.test(sessionId ?? '') ? { sessionId } : {}),
-            elapsedMs: Math.max(0, Date.now() - began),
-            reason: error?.name === 'TimeoutError' ? 'timeout' : error?.name === 'AbortError' ? 'cancelled' : 'open_failed',
-          });
-        } catch { /* diagnostics must not prevent the existing error/retry state */ }
-        receive({ reference: null, failed: true });
+        publish();
       }
+      if (!signal.aborted) report(error);
+      throw error;
     }
-  })();
-  return () => { active = false; controller.abort(); release(); };
+  }, { signal: controller.signal }).catch((error) => {
+    if (controller.signal.aborted) return;
+    release();
+    report(error);
+    receive({ reference: null, failed: true });
+  });
+  return () => { controller.abort(); release(); };
 }
 
 /** Polling an issue's title/state must never release and resume its already-open composer. */

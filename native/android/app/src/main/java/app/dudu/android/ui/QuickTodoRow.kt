@@ -68,7 +68,7 @@ internal fun QuickTodoIssueRow(issue: JSONObject, state: UiState, model: DuduVie
                     compact = true, selectable = open)
             }
             if (open) {
-                if (actions.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 1.5.dp)
+                if (actions.busy) DeliveryLoadingMark(modifier = Modifier.size(18.dp))
                 actions.error?.let { TextButton(onClick = actions::refresh) { Text(w("重试")) } }
                 full?.rows("attachments").orEmpty().forEach { attachment -> if (child != null)
                     Attachment(child, attachment, full?.optLong("seq"), model) }

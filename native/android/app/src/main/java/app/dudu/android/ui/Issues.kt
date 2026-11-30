@@ -95,7 +95,7 @@ fun IssueScreen(route: Route, state: UiState, model: DuduViewModel) {
                     it.project?.name).filter { value -> value.isNotBlank() }.joinToString(" · "),
                     fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (actions.busy) CircularProgressIndicator(Modifier.padding(vertical = 8.dp).size(20.dp), strokeWidth = 2.dp)
+            if (actions.busy) DeliveryLoadingMark(modifier = Modifier.padding(vertical = 8.dp).size(20.dp))
             else if (actions.error != null) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(w("事项没能加载"), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = actions::refresh) { Text(stringResource(R.string.retry)) }

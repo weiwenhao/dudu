@@ -63,6 +63,9 @@ struct BoardView: View {
                 .padding(.top, topInset + 8)
                 .padding(.bottom, 40)
         }
+        .overlay {
+            if board.state == .loading { DuduLoadingRing() }
+        }
         .refreshable {
             // A pull that was left on the screen is what the owner's screenshot of 2026-11-21 may show (three grey spokes above the pinned row, "stuck loading", nothing tapped):
             // these lines say whether a pull began, whether it ended and how long it took.
@@ -137,8 +140,7 @@ struct BoardView: View {
         }
         switch board.state {
         case .loading:
-            ProgressView().controlSize(.regular).tint(DuduStyle.muted)
-                .frame(maxWidth: .infinity).padding(.top, 80).accessibilityIdentifier("board.loading")
+            Color.clear.accessibilityIdentifier("board.loading")
         case .failed:
             ListLoadFailure(message: L10n.text("事项没能加载"), retryIdentifier: "board.retry") {
                 Task { await board.refresh(using: store) }
@@ -196,7 +198,7 @@ struct BoardView: View {
                 BoardConversationAvatar(entry: entry, size: 40)
                     .overlay {
                         if busy(entry) {
-                            ProgressView().controlSize(.small).tint(DuduStyle.muted)
+                            DuduLoadingRing(size: 16)
                                 .frame(width: 40, height: 40)
                                 .background(.white.opacity(0.9), in: RoundedRectangle(
                                     cornerRadius: entry.isAssistant ? 20 : 10, style: .circular

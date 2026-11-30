@@ -33,7 +33,7 @@ enum DuduLog {
         "session.performance", "session.attachment", "question.answer",
         "session.team", "session.jobs", "session.job.output", "session.job.stop",
         "board.list", "issue.get", "issue.open", "issue.pick", "issue.create", "issue.update", "issue.assign",
-        "inbox.list", "inbox.get", "inbox.read", "inbox.mark", "inbox.share", "inbox.complete"
+        "inbox.list", "inbox.get", "inbox.read", "inbox.mark", "inbox.share", "inbox.complete", "inbox.forward"
     ]
     private static let allowedCountKeys: Set<String> = [
         "payloadBytes", "computerCount", "sessionCount", "workspaceCount", "rowCount",

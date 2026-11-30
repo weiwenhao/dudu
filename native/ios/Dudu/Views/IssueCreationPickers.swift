@@ -134,7 +134,7 @@ struct IssueProjectCreatePage: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(action: submit) {
-                    if busy { ProgressView() } else { Text(L10n.text("新建项目")) }
+                    if busy { DuduLoadingRing() } else { Text(L10n.text("新建项目")) }
                 }
                 .disabled(busy || path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.status != .connected)
                 .accessibilityLabel(L10n.text("新建项目"))
@@ -207,7 +207,7 @@ struct IssueLabelsPicker: View {
         if let naming {
             IssueChoiceList(title: L10n.text("选择标签颜色")) {
                 if busy {
-                    ProgressView().tint(DuduStyle.muted).padding(24)
+                    DuduLoadingRing().padding(24)
                 } else {
                     ForEach(IssueLabelPalette.colors, id: \.id) { color in
                         IssueChoiceRow(title: color.title) {
@@ -332,7 +332,7 @@ struct IssueParentPicker: View {
     var body: some View {
         IssueChoiceList(title: L10n.text("父事项")) {
             if loading {
-                ProgressView().tint(DuduStyle.muted).padding(24)
+                DuduLoadingRing().padding(24)
             } else if failed {
                 HStack(spacing: 12) {
                     Text(L10n.text("事项没能加载")).foregroundStyle(DuduStyle.muted)

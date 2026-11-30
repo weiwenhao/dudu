@@ -132,6 +132,52 @@ test('current named child catalogs support nested navigation without a legacy Te
   assert.equal(calls.some(({ endpoint }) => /prompt|create|resume/u.test(endpoint)), false);
 });
 
+test('team keeps shared tasks independent from members and exposes the Desktop activity clock', async () => {
+  const { activity } = harness({
+    rows: { parent: { sessionId: 'parent' }, child: { sessionId: 'child', running: true } },
+    projections: {
+      parent: {
+        subagentCatalog: [{ id: 'child', label: '/root/check', mode: 'one-shot', activity: 'inactive' }],
+        agentTeam: { enabled: true, tasks: [
+          { id: 'done', subject: 'Done', status: 'completed', ownerId: 'child', description: 'Finished' },
+          { id: 'waiting', subject: 'Waiting', status: 'pending', blockedBy: ['done'] },
+          { id: 'blocked', subject: 'Blocked', status: 'pending', blockedBy: ['waiting'] },
+          { id: 'running', subject: 'Running', status: 'in_progress', ownerName: 'Other worker', ready: true },
+          { id: 'removed', subject: 'Removed', status: 'deleted' },
+        ] },
+      },
+      child: {
+        subagentTiming: { settledMs: 1200, active: { since: 2000, through: 3000 }, lastTurnCompleted: true },
+      },
+    },
+  });
+  const answer = await activity.dispatch('session.team', { id: 'parent' });
+  assert.equal(answer.members[1].state, 'working', 'Existing clients retain their original state field');
+  assert.equal(answer.members[1].activity, 'completed', 'The catalog activity is authoritative for the new list');
+  assert.deepEqual(answer.members[1].timing, { settledMs: 1200, active: { since: 2000, through: 3000 } });
+  assert.deepEqual(answer.tasks.map(({ id, status, ready, ownerName }) => ({ id, status, ready, ownerName })), [
+    { id: 'done', status: 'completed', ready: true, ownerName: '/root/check' },
+    { id: 'waiting', status: 'pending', ready: true, ownerName: undefined },
+    { id: 'blocked', status: 'pending', ready: false, ownerName: undefined },
+    { id: 'running', status: 'in_progress', ready: true, ownerName: 'Other worker' },
+  ]);
+  assert.equal(answer.tasks[0].description, 'Finished');
+  assert.equal(answer.tasks.length, 4);
+});
+
+test('a session without a team answers with an empty task list and omits unavailable timing', async () => {
+  const { activity } = harness({
+    rows: { parent: { sessionId: 'parent' } },
+    projections: { parent: {
+      subagentTiming: { settledMs: -1 },
+      agentTeam: { enabled: false, tasks: [{ id: 't', subject: 'Old task', status: 'pending' }] },
+    } },
+  });
+  const answer = await activity.dispatch('session.team', { id: 'parent' });
+  assert.deepEqual(answer.tasks, []);
+  assert.equal(Object.hasOwn(answer.members[0], 'timing'), false);
+});
+
 test('job lists, output and stopping are fenced to the session-visible roster and expose only native DTOs', async () => {
   const visible = job();
   const { activity, calls, streams } = harness({

@@ -70,7 +70,7 @@ struct ConnectorSheet: View {
             if let title = primaryTitle {
                 Button { primary() } label: {
                     ZStack {
-                        if busy { ProgressView().tint(.white) } else { Text(title).font(.system(size: 17, weight: .semibold)) }
+                        if busy { DuduLoadingRing(color: .white) } else { Text(title).font(.system(size: 17, weight: .semibold)) }
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 52)
@@ -123,7 +123,7 @@ struct ConnectorSheet: View {
                     .foregroundStyle(DuduStyle.ink)
                     .textSelection(.enabled)
                 HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
+                    DuduLoadingRing(size: 16)
                     Text(L10n.text("请在 {0} 输入此验证码", offer.name))
                         .font(.system(size: 14))
                         .foregroundStyle(DuduStyle.chatSecondary)
@@ -145,7 +145,7 @@ struct ConnectorSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         case .intro, .working, .failed:
             if offer.how == "cli" {
-                ProgressView().padding(.vertical, 12)
+                DuduLoadingRing().padding(.vertical, 12)
             } else {
                 points
             }

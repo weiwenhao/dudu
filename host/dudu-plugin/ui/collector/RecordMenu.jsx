@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { Check, ExternalLink, Forward, Plus, RefreshCw, RotateCcw, SquareArrowOutUpRight, SquareCheckBig, Trash2 } from 'lucide-react';
 import { MenuIcon } from '../components/menu-icon.jsx';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from '../components/context-menu.jsx';
@@ -14,9 +15,12 @@ const pickerKeys = (event) => {
  * (a list to search, with avatars), a new issue, the source, then handled, delete (red: the destructive colour, as the delete of the tasks window). Handled: its issue and the source; one handled on its own: restore, the source, delete.
  * To handle begins with Select, which toggles this row for bulk actions.
  * The source is a group of its own: open it (when the record has a link) and fill in the context (every record, in every tab; not while `completing`: the plugin is at it already).
- * `actions`: { shareSession(record, issue), makeIssue(record), openSource(record), openIssue(record), restore(record), complete(record) }.
+ * Picking a conversation opens the same confirmation used by the selection bar and record detail.
  */
-export function RecordMenu({ record, tab, request, actions, selected = false, completing = false, onSelectRecord, children }) {
+export function RecordMenu({ record, tab, request, actions, selected = false, completing = false, onSelectRecord, onForward, children }) {
+  const [open, setOpen] = useState(false);
+  const row = useRef(null);
+  const confirming = useRef(false);
   const source = <>
     <ContextMenuSeparator />
     {record.url && <ContextMenuItem onSelect={() => actions.openSource(record)}><MenuIcon icon={ExternalLink} />{T.detail.openSource}</ContextMenuItem>}
@@ -26,15 +30,22 @@ export function RecordMenu({ record, tab, request, actions, selected = false, co
     <ContextMenuSub>
       <ContextMenuSubTrigger><MenuIcon icon={Forward} /><span>{T.collector.shareSession}</span></ContextMenuSubTrigger>
       <ContextMenuSubContent className="w-80" onKeyDown={pickerKeys}>
-        <ConversationPicker request={request} onSelect={(issue) => actions.shareSession(record, issue)} />
+        <ConversationPicker request={request} onSelect={(issue) => {
+          confirming.current = true;
+          setOpen(false);
+          onForward(issue, row.current?.querySelector('button'));
+        }} />
       </ContextMenuSubContent>
     </ContextMenuSub>
     <ContextMenuItem onSelect={() => actions.makeIssue(record)}><MenuIcon icon={Plus} />{T.newIssue.title}</ContextMenuItem>
   </>;
   const remove = <ContextMenuItem className="text-destructive" onSelect={() => actions.remove(record)}><MenuIcon icon={Trash2} />{T.collector.remove}</ContextMenuItem>;
-  return <ContextMenu>
-    <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-    <ContextMenuContent>
+  return <ContextMenu open={open} onOpenChange={setOpen}>
+    <ContextMenuTrigger asChild ref={row}>{children}</ContextMenuTrigger>
+    <ContextMenuContent onCloseAutoFocus={(event) => {
+      if (confirming.current) event.preventDefault();
+      confirming.current = false;
+    }}>
       {tab !== 'done' && <>
         <ContextMenuItem onSelect={() => onSelectRecord(record.id)}><MenuIcon icon={SquareCheckBig} />{selected ? T.bulk.clear : T.collector.select}</ContextMenuItem>
         <ContextMenuSeparator />

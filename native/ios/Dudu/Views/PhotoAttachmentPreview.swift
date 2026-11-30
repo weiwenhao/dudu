@@ -170,8 +170,7 @@ struct PhotoAttachmentFullScreenPreview: View {
                 Button(action: savePhoto) {
                     Group {
                         if isSaving {
-                            ProgressView()
-                                .tint(.white)
+                            DuduLoadingRing(color: .white)
                         } else {
                             Image(systemName: saveSymbol)
                                 .font(.system(size: 18, weight: .regular))

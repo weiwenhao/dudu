@@ -9,6 +9,9 @@ struct WorkPanelView: View {
     @State private var error: String?
     @State private var loadID = UUID()
     @State private var preview: ProjectFileEntry?
+    @State private var retryRevision = 0
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.conversationIsCovered) private var isCovered
 
     private var location: String {
         "\(store.activeComputer?.id ?? "")/\(store.selectedSession?.id ?? "")/\(path)"
@@ -26,7 +29,7 @@ struct WorkPanelView: View {
                 Spacer()
                 Button {
                     DuduLog.record("files.refresh")
-                    Task { await loadDirectory() }
+                    retryRevision += 1
                 } label: {
                     DuduIcon(.reconnect, size: 18)
                         .foregroundStyle(DuduStyle.muted)
@@ -73,7 +76,10 @@ struct WorkPanelView: View {
         .background(Color.white)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("files.page")
-        .task(id: location) { await loadDirectory() }
+        .task(id: "\(location)/\(retryRevision)/\(scenePhase == .active)/\(isCovered)") {
+            guard scenePhase == .active, !isCovered else { return }
+            await loadDirectory()
+        }
         .onChange(of: store.selectedSession?.id) { _, _ in
             path = ""
             directory = nil
@@ -90,18 +96,14 @@ struct WorkPanelView: View {
     @ViewBuilder
     private var content: some View {
         if isLoading && directory == nil {
-            ProgressView()
-                .tint(DuduStyle.muted)
+            DuduLoadingRing()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error {
-            VStack(spacing: 12) {
-                Text(error)
-                    .font(.system(size: 13))
-                    .foregroundStyle(DuduStyle.muted)
-                    .multilineTextAlignment(.center)
-                Button(L10n.text("重试")) { Task { await loadDirectory() } }
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(minHeight: 44)
+            ListLoadFailure(
+                message: store.selectedSession == nil ? error : nil,
+                retryIdentifier: "files.retry"
+            ) {
+                retryRevision += 1
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -172,7 +174,10 @@ struct WorkPanelView: View {
             return
         }
         do {
-            let result = try await store.projectDirectory(path: path)
+            let target = location
+            let result = try await ReadRecovery.read(while: { target == location && loadID == id }) {
+                try await store.projectDirectory(path: path)
+            }
             guard loadID == id, !Task.isCancelled else { return }
             directory = result
         } catch is CancellationError {
@@ -205,6 +210,8 @@ private struct ProjectFilePreview: View {
     @State private var content: ProjectFileContent?
     @State private var error: String?
     @State private var copied = false
+    @State private var retryRevision = 0
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -226,13 +233,11 @@ private struct ProjectFilePreview: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(18)
                 }
-            } else if let error {
-                Text(error)
-                    .font(.system(size: 14))
-                    .foregroundStyle(DuduStyle.muted)
+            } else if error != nil {
+                ConversationFailureView { retryRevision += 1 }
                     .padding(24)
             } else {
-                ProgressView().tint(DuduStyle.muted)
+                DuduLoadingRing()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -260,10 +265,25 @@ private struct ProjectFilePreview: View {
                 .accessibilityIdentifier("files.preview.close")
             }
         }
-        .task {
-            do { content = try await store.projectFile(path: entry.path) }
-            catch is CancellationError { return }
-            catch { self.error = error.localizedDescription }
+        .task(id: "\(retryRevision)/\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            await load()
+        }
+    }
+
+    @MainActor private func load() async {
+        let computer = store.activeComputer?.id
+        let session = store.selectedSession?.id
+        error = nil
+        do {
+            content = try await ReadRecovery.read(while: {
+                computer == store.activeComputer?.id && session == store.selectedSession?.id
+            }) {
+                try await store.projectFile(path: entry.path)
+            }
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }

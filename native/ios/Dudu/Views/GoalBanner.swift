@@ -78,7 +78,7 @@ struct GoalBanner: View {
             } label: {
                 Group {
                     if isWorking {
-                        ProgressView().controlSize(.small)
+                        DuduLoadingRing(size: 16)
                     } else {
                         DuduIcon(.options, size: 20)
                     }
@@ -151,7 +151,7 @@ struct GoalEditorSheet: View {
                         onSave(objective)
                     } label: {
                         if isSaving {
-                            ProgressView()
+                            DuduLoadingRing()
                         } else {
                             Text(L10n.text("保存"))
                         }

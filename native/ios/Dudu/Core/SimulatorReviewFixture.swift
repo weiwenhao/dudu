@@ -283,6 +283,7 @@ private actor ReviewTransport: DuduTransport {
               let data = Data(base64Encoded: encoded) else { return nil }
         return try? JSONDecoder().decode(JSONValue.self, from: data)
     }()
+    private var hostPageReviewReads: [String: Int] = [:]
     private var computerID = "review-desktop"
     private let now = Date().timeIntervalSince1970 * 1_000
 
@@ -433,6 +434,20 @@ private actor ReviewTransport: DuduTransport {
     }
 
     func request(_ method: String, params: [String: JSONValue], timeoutSeconds: UInt64) async throws -> JSONValue {
+        if let sequence = hostPageReview?["sequences"]?[method]?.arrayValue, !sequence.isEmpty {
+            let count = hostPageReviewReads[method, default: 0]
+            hostPageReviewReads[method] = count + 1
+            let item = sequence[min(count, sequence.count - 1)]
+            if let code = item["error"]?.stringValue {
+                DuduLog.record("review.failure", method: method, code: code)
+                throw DuduFailure.remoteCode(code)
+            }
+            if let response = item["response"] { return response }
+        }
+        if let code = hostPageReview?["errors"]?[method]?.stringValue {
+            DuduLog.record("review.failure", method: method, code: code)
+            throw DuduFailure.remoteCode(code)
+        }
         // Simulator-only UI review may exercise the real homepage store in a disposable local service.
         // Neither arbitrary hosts nor unrelated DSH actions can enter this route.
         if ["board.list", "board.pin", "board.read", "issue.get", "issue.open", "issue.update", "issue.options", "issue.pick", "assistant.open", "session.read"].contains(method),

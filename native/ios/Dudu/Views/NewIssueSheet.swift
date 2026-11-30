@@ -147,7 +147,7 @@ struct NewIssueSheet: View {
                         submit()
                     } label: {
                         if isCreating {
-                            ProgressView()
+                            DuduLoadingRing()
                         } else {
                             DuduBarGlyph(.check).frame(width: 20, height: 20)
                         }
@@ -522,7 +522,7 @@ struct IssueDetailSheet: View {
                         .font(.system(size: 13))
                         .foregroundStyle(DuduStyle.muted)
                     if loading {
-                        ProgressView().tint(DuduStyle.muted).padding(.vertical, 8)
+                        DuduLoadingRing().padding(.vertical, 8)
                     } else if loadFailed {
                         HStack(spacing: 12) {
                             Text(L10n.text("事项没能加载")).foregroundStyle(DuduStyle.muted)

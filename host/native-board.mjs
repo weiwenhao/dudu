@@ -12,6 +12,7 @@ import { validSearchFilters } from './assistant/home/search-filters.mjs';
  */
 export const OWN_MESSAGES = 'board.latest';
 const SEARCH_FILTERS = 'search.filters';
+const FORWARD_NOTE = 'inbox.forward-note';
 // The board and the Collector for the phone (docs/assistant.md 4.2). The owner is the one asking, here as on the desktop, and the commands are the desktop
 // interface's own: `issues/list`, `issues/add`, `inbox/*` (host/assistant/issues/api.mjs, host/assistant/inbox/api.mjs). What changes is the answer: plain,
 // small rows (no description, no activity), so that the app draws its lists itself.
@@ -39,7 +40,8 @@ const SEARCH_FILTERS = 'search.filters';
 //                                                                                               `[{ at: 'MM-DD HH:mm', from, text }]`, for the phone to set as a talk; the text is always there too
 //   inbox.mark    { action: 'done' | 'delete' | 'restore', ids }          -> { outcome, changed }
 //   inbox.read    { id, revision }                           -> { outcome, record, unreadCount }   only a displayed detail acknowledges its exact content revision
-//   inbox.share   { ids, issue, to?: 'issue' | 'session' }   -> { outcome, changed }
+//   inbox.share   { ids, issue, to?: 'issue' | 'session' }           -> { outcome, changed }
+//   inbox.forward { ids, issue, note }                              -> { outcome, changed }; an older plugin must reject this request rather than drop the note
 //   inbox.complete { id }                                    -> { outcome, started }              more context for one record: its collector's session reads the conversation around it, in the
 //                                                                                               background; `inbox.get` then says `completing` and, when it failed, `completeError`
 ////   search.query  { q, scope?: 'sessions' | 'inbox' | 'tasks', state?: 'todo' | 'done', connector?: [id], filters?, limit? }
@@ -51,7 +53,7 @@ const SEARCH_FILTERS = 'search.filters';
 // (inbox/api.mjs). An answer that is not a success keeps its `outcome`, `code` and `message`: the app says it failed in its own words.
 export const NATIVE_BOARD_METHODS = Object.freeze([
   'board.list', 'board.pin', 'board.read', 'issue.get', 'issue.delete', 'issue.update', 'issue.assign', 'issue.open', 'issue.pick', 'issue.options', 'issue.parents', 'issue.project.create', 'issue.label.create', 'issue.create',
-  'inbox.list', 'inbox.get', 'inbox.read', 'inbox.mark', 'inbox.share', 'inbox.complete',
+  'inbox.list', 'inbox.get', 'inbox.read', 'inbox.mark', 'inbox.share', 'inbox.complete', 'inbox.forward',
   'search.query',
 ]);
 
@@ -291,14 +293,17 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
   }
 
   /** The open issues (Active and Backlog), the one touched last first; the phone searches them itself. */
-  async function pick(params) {
+  async function pick(params, context) {
     const results = await Promise.all(['active', 'backlog'].map((tab) => askIssues('list', { tab, order: 'updated', limit: PAGE })));
     const bad = results.find((result) => !succeeded(result));
     if (bad) return problem(bad);
     const items = results.flatMap((result) => result.items ?? []).sort((a, b) => b.updatedAt - a.updatedAt);
     // Sharing to a session needs an issue that has an agent and a session.
     const chosen = params.withSession === true ? items.filter((issue) => issue.agent && issue.session) : items;
-    return { outcome: 'success', items: chosen.map(row) };
+    return {
+      outcome: 'success', items: chosen.map(row),
+      ...(params.withSession === true && understands(context?.client, FORWARD_NOTE) ? { forwardNote: true } : {}),
+    };
   }
 
   async function create(params) {
@@ -409,13 +414,22 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
     return succeeded(result) ? { outcome: 'success', started: result.started === true } : problem(result);
   }
 
-  async function inboxShare(params) {
+  async function inboxShare(params, note) {
     if (!positive(params.issue)) fail('BAD_REQUEST');
     if (params.to !== undefined && !['issue', 'session'].includes(params.to)) fail('BAD_REQUEST');
-    const result = await askInbox('share', { ids: ids(params), issue: params.issue, ...(params.to ? { to: params.to } : {}) });
+    const result = await askInbox('share', {
+      ids: ids(params), issue: params.issue, ...(params.to ? { to: params.to } : {}),
+      ...(note === undefined ? {} : { note }),
+    });
     return ['success', 'no_op'].includes(result?.outcome)
       ? { outcome: result.outcome, changed: result.changed ?? 0, ...(result.issue ? { issue: { id: result.issue.id, ref: result.issue.ref ?? null } } : {}) }
       : problem(result);
+  }
+
+  function inboxForward(params, context) {
+    if (!understands(context?.client, FORWARD_NOTE)) fail('UNSUPPORTED');
+    if (typeof params.note !== 'string') fail('BAD_REQUEST');
+    return inboxShare({ ...params, to: 'session' }, params.note);
   }
 
   async function searchQuery(params, context) {
@@ -441,7 +455,8 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
     'board.read': (params, context) => home ? home.read(params, fail, context?.source) : unavailable(),
     'board.list': list, 'issue.get': get, 'issue.delete': remove, 'issue.update': update, 'issue.assign': assign, 'issue.open': open, 'issue.pick': pick,
     'issue.options': options, 'issue.parents': parents, 'issue.project.create': createProject, 'issue.label.create': createLabel, 'issue.create': create,
-    'inbox.list': inboxList, 'inbox.get': inboxGet, 'inbox.read': inboxRead, 'inbox.mark': inboxMark, 'inbox.share': inboxShare, 'inbox.complete': inboxComplete,
+    'inbox.list': inboxList, 'inbox.get': inboxGet, 'inbox.read': inboxRead, 'inbox.mark': inboxMark,
+    'inbox.share': (params) => inboxShare(params), 'inbox.complete': inboxComplete, 'inbox.forward': inboxForward,
     'search.query': searchQuery,
   };
   return {

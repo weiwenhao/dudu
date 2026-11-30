@@ -7,14 +7,19 @@ struct ForwardPickerSheet: View {
     let records: [CollectorRecord]
     @ObservedObject var board: BoardModel
     @ObservedObject var store: DuduStore
-    /// Sends the records to the conversation of the issue; whether they went.
-    let onForward: (BoardIssue) async -> Bool
+    /// Sends the note and records together to the conversation of the issue.
+    let onForward: (BoardIssue, String) async -> Bool
 
+    private enum Field: Hashable { case search, note }
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Field?
     @State private var issues: [BoardIssue]?
+    @State private var supportsNote = false
     @State private var failed = false
     @State private var query = ""
     @State private var chosen: BoardIssue?
+    @State private var note = ""
+    @State private var confirmationBodyHeight: CGFloat?
     @State private var sending = false
     @State private var sendFailed = false
 
@@ -25,11 +30,13 @@ struct ForwardPickerSheet: View {
     }
 
     var body: some View {
-        QuickSheetPage(title: L10n.text("转发"), onClose: { dismiss() }, centersTitle: true, actions: {}, filters: {
+        QuickSheetPage(title: L10n.text("转发"), onClose: { dismiss() }, centersTitle: true, loading: issues == nil && !failed, actions: {}, filters: {
             searchField.padding(.bottom, 6)
         }) {
             list
         } footer: {}
+        .allowsHitTesting(chosen == nil)
+        .accessibilityHidden(chosen != nil)
         .overlay {
             if let chosen {
                 confirmation(chosen)
@@ -41,9 +48,15 @@ struct ForwardPickerSheet: View {
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(28)
         .presentationBackground(DuduStyle.sheet)
-        .interactiveDismissDisabled(sending)
+        .interactiveDismissDisabled(chosen != nil)
+        .onChange(of: store.activeComputer?.id) { _, _ in dismiss() }
         .task {
-            if let found = await board.openIssues(withSession: true, using: store) { issues = found } else { failed = true }
+            if let destinations = await board.forwardDestinations(using: store) {
+                issues = destinations.issues
+                supportsNote = destinations.supportsNote
+            } else {
+                failed = true
+            }
         }
     }
 
@@ -59,6 +72,7 @@ struct ForwardPickerSheet: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
+                .focused($focused, equals: .search)
                 .accessibilityIdentifier("picker.query")
             if !query.isEmpty {
                 Button { query = "" } label: {
@@ -109,13 +123,15 @@ struct ForwardPickerSheet: View {
                 .foregroundStyle(DuduStyle.muted)
                 .frame(maxWidth: .infinity, minHeight: 160)
         } else {
-            ProgressView().tint(DuduStyle.muted).frame(maxWidth: .infinity, minHeight: 160)
+            Color.clear.frame(height: 160)
         }
     }
 
     /// A conversation as the home list draws it: its tile, "REF title" in one line, the Agent's logo at the right.
     private func row(_ issue: BoardIssue) -> some View {
         Button {
+            focused = nil
+            note = ""
             sendFailed = false
             chosen = issue
         } label: {
@@ -139,68 +155,116 @@ struct ForwardPickerSheet: View {
     // MARK: The card that asks once more
 
     private func confirmation(_ issue: BoardIssue) -> some View {
-        ZStack {
-            Color.black.opacity(0.32)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture { if !sending { chosen = nil } }
-            VStack(alignment: .leading, spacing: 0) {
-                Text(L10n.text("转发给"))
-                    .font(.system(size: 13))
-                    .foregroundStyle(DuduStyle.muted)
-                HStack(spacing: 12) {
-                    ConversationTile(title: issue.title, size: 40)
-                    Text(verbatim: "\(issue.reference) \(issue.title)")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(DuduStyle.ink)
-                        .lineLimit(1)
-                }
-                .padding(.top, 6)
-                preview
-                    .padding(.top, 18)
-                if sendFailed {
-                    Text(L10n.text("更改没能保存"))
-                        .font(.system(size: 13))
-                        .foregroundStyle(DuduStyle.chatError)
-                        .padding(.top, 12)
-                        .accessibilityIdentifier("picker.failed")
-                }
-                HStack(spacing: 12) {
-                    Button { chosen = nil } label: {
-                        Text(L10n.text("取消"))
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(DuduStyle.ink)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
-                            .contentShape(Capsule())
+        GeometryReader { geometry in
+            // Only the backdrop ignores the keyboard. The buttons stay outside the scrollable body.
+            let compact = geometry.size.height < 300
+            let inset: CGFloat = compact ? 12 : 24
+            let gap: CGFloat = compact || sendFailed ? 14 : 30
+            let margin: CGFloat = compact ? 6 : 16
+            let bodyLimit = max(0, geometry.size.height - 2 * (inset + margin) - gap - 46)
+            ZStack {
+                Color.black.opacity(0.32)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: cancel)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: gap) {
+                    ScrollView {
+                        confirmationBody(issue)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { confirmationBodyHeight = $0 }
                     }
-                    .buttonStyle(DuduGlassCapsuleButtonStyle())
-                    .disabled(sending)
-                    .accessibilityIdentifier("picker.cancel")
-                    Button { send(to: issue) } label: {
-                        Group {
-                            if sending {
-                                ProgressView().tint(.white)
-                            } else {
-                                Text(L10n.text("转发")).font(.system(size: 16, weight: .medium))
-                            }
-                        }
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(DuduStyle.ink, in: Capsule())
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(DuduQuietPressStyle())
-                    .disabled(sending)
-                    .accessibilityIdentifier("picker.forward")
+                    .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: min(confirmationBodyHeight ?? (supportsNote ? 232 : 172), bodyLimit))
+                    confirmationButtons(issue)
                 }
-                .padding(.top, sendFailed ? 14 : 30)
+                .padding(.horizontal, 24)
+                .padding(.vertical, inset)
+                .frame(width: min(321, max(0, geometry.size.width - 32)))
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .shadow(color: .black.opacity(0.13), radius: 14, y: 3)
+                .accessibilityAddTraits(.isModal)
             }
-            .padding(24)
-            .frame(width: 321)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .shadow(color: .black.opacity(0.13), radius: 14, y: 3)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func confirmationBody(_ issue: BoardIssue) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(L10n.text("转发给"))
+                .font(.system(size: 13))
+                .foregroundStyle(DuduStyle.muted)
+            HStack(spacing: 12) {
+                ConversationTile(title: issue.title, size: 40)
+                Text(verbatim: "\(issue.reference) \(issue.title)")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(DuduStyle.ink)
+                    .lineLimit(1)
+            }
+            .padding(.top, 6)
+            preview.padding(.top, 18)
+            if supportsNote { noteField.padding(.top, 12) }
+            if sendFailed {
+                Text(L10n.text("更改没能保存"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(DuduStyle.chatError)
+                    .padding(.top, 12)
+                    .accessibilityIdentifier("picker.failed")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var noteField: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let label = L10n.text("留言")
+        return TextField(label, text: $note, prompt: Text(label).foregroundStyle(DuduStyle.chatTertiary), axis: .vertical)
+            .font(.system(size: 16))
+            .foregroundStyle(DuduStyle.ink)
+            .tint(DuduStyle.blue)
+            .textFieldStyle(.plain)
+            .lineLimit(1...4)
+            .focused($focused, equals: .note)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .frame(minHeight: 48)
+            .background(.white, in: shape)
+            .overlay { shape.strokeBorder(focused == .note ? DuduStyle.blue : DuduStyle.ink.opacity(0.16)).allowsHitTesting(false) }
+            .disabled(sending)
+            .accessibilityIdentifier("picker.note")
+    }
+
+    private func confirmationButtons(_ issue: BoardIssue) -> some View {
+        HStack(spacing: 12) {
+            Button(action: cancel) {
+                Text(L10n.text("取消"))
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(DuduStyle.ink)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(DuduGlassCapsuleButtonStyle())
+            .disabled(sending)
+            .accessibilityIdentifier("picker.cancel")
+            Button { send(to: issue) } label: {
+                Group {
+                    if sending {
+                        DuduLoadingRing(color: .white)
+                    } else {
+                        Text(L10n.text("转发")).font(.system(size: 16, weight: .medium))
+                    }
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(DuduStyle.ink, in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(DuduQuietPressStyle())
+            .disabled(sending)
+            .accessibilityLabel(L10n.text("转发"))
+            .accessibilityIdentifier("picker.forward")
         }
     }
 
@@ -228,12 +292,20 @@ struct ForwardPickerSheet: View {
         return [record.ref ?? "", record.byLine].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
+    private func cancel() {
+        guard !sending else { return }
+        focused = nil
+        chosen = nil
+    }
+
     private func send(to issue: BoardIssue) {
         guard !sending else { return }
+        let message = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        focused = nil
         sending = true
         sendFailed = false
         Task {
-            let went = await onForward(issue)
+            let went = await onForward(issue, message)
             sending = false
             if went { dismiss() } else { sendFailed = true }
         }

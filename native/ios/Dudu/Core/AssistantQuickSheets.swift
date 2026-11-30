@@ -85,15 +85,18 @@ final class AssistantTodoModel: ObservableObject {
     private(set) var nextCursor: String?
     private let json = DuduJSON()
     private var reading = false
+    private var hasLoaded = false
 
     func expand(_ issue: BoardIssue, in sheet: AssistantQuickSheetState, using store: DuduStore) async {
         guard issue.sessionId != nil, sheet.isCurrent(store) else { return }
         do {
-            let value = try await store.request("assistant.reply.read", [
-                "sessionId": .string(sheet.target.sessionID), "id": .number(Double(issue.id)),
-                "session": .string("dsh:\(issue.sessionId!)"),
-            ])
-            let answer = try await json.decode(AssistantReplySnapshot.self, from: value)
+            let answer = try await ReadRecovery.read(while: { sheet.isCurrent(store) && expandedID == issue.id }) {
+                let value = try await store.request("assistant.reply.read", [
+                    "sessionId": .string(sheet.target.sessionID), "id": .number(Double(issue.id)),
+                    "session": .string("dsh:\(issue.sessionId!)"),
+                ])
+                return try await json.decode(AssistantReplySnapshot.self, from: value)
+            }
             guard !Task.isCancelled, sheet.isCurrent(store), expandedID == issue.id,
                   let index = issues.firstIndex(where: { $0.id == issue.id }),
                   let message = answer.messages.last(where: { $0.hasContent && $0.status != "streaming" }) else { return }
@@ -102,6 +105,8 @@ final class AssistantTodoModel: ObservableObject {
                 who: message.role == "user" ? "me" : "agent", text: message.text,
                 at: message.time ?? issues[index].latest?.at ?? issue.updatedAt
             )
+        } catch is CancellationError {
+            return
         } catch {
             guard !Task.isCancelled, sheet.isCurrent(store) else { return }
             // Keep the immediately available latest message readable, and report a failed refresh.
@@ -112,21 +117,24 @@ final class AssistantTodoModel: ObservableObject {
     func refresh(_ sheet: AssistantQuickSheetState, using store: DuduStore, more: Bool = false) async {
         guard !reading, sheet.isCurrent(store), !more || nextCursor != nil else { return }
         guard store.status == .connected else {
-            loading = false
-            failure = DuduFailure.disconnected.localizedDescription
+            loading = !hasLoaded
+            failure = nil
             return
         }
         reading = true
-        if more { loadingMore = true } else { loading = issues.isEmpty }
+        if more { loadingMore = true } else { loading = !hasLoaded }
         failure = nil
         defer { reading = false; loading = false; loadingMore = false }
         do {
             var params: [String: JSONValue] = ["sessionId": .string(sheet.target.sessionID)]
             if more, let nextCursor { params["cursor"] = .string(nextCursor) }
-            let value = try await store.request("assistant.todos", params)
-            let answer = try await json.decode(AssistantTodosAnswer.self, from: value)
+            let answer = try await ReadRecovery.read(while: { sheet.isCurrent(store) }) {
+                let value = try await store.request("assistant.todos", params)
+                let answer = try await json.decode(AssistantTodosAnswer.self, from: value)
+                guard answer.outcome == "success" else { throw DuduFailure.protocolError }
+                return answer
+            }
             guard !Task.isCancelled, sheet.isCurrent(store) else { return }
-            guard answer.outcome == "success" else { throw DuduFailure.protocolError }
             if more {
                 let known = Set(issues.map(\.id))
                 issues += answer.rows.filter { !known.contains($0.id) }
@@ -135,6 +143,9 @@ final class AssistantTodoModel: ObservableObject {
             }
             total = answer.total
             nextCursor = answer.nextCursor
+            hasLoaded = true
+        } catch is CancellationError {
+            return
         } catch {
             guard !Task.isCancelled, sheet.isCurrent(store) else { return }
             failure = error.localizedDescription

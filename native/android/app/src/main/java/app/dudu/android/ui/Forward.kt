@@ -3,14 +3,22 @@
 package app.dudu.android.ui
 
 import androidx.compose.foundation.clickable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,7 +30,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,16 +53,23 @@ import org.json.JSONObject
 @Composable
 fun ForwardPicker(model: DuduViewModel, records: List<JSONObject>, dismiss: () -> Unit, forwarded: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val computer = remember { model.state.value.computerId }
     var issues by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var supportsNote by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var chosen by remember { mutableStateOf<JSONObject?>(null) }
+    var note by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var sendFailed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        try { issues = model.request("issue.pick", json("withSession" to true)).rows("items").distinctBy { it.getLong("id") } }
+        try {
+            val answer = model.request("issue.pick", json("withSession" to true))
+            issues = answer.rows("items").distinctBy { it.getLong("id") }
+            supportsNote = answer.optBoolean("forwardNote")
+        }
         catch (error: Exception) {
-            if (error is kotlinx.coroutines.CancellationException) throw error
+            if (error is CancellationException) throw error
             DuduLog.failure("issue.pick.fail", error)
             failed = true
         }
@@ -59,34 +77,51 @@ fun ForwardPicker(model: DuduViewModel, records: List<JSONObject>, dismiss: () -
     val all = issues
     val words = query.trim()
     val shown = all.orEmpty().filter { it.optString("title").contains(words, true) || it.nullableString("ref").orEmpty().contains(words, true) }
-    fun send(issue: JSONObject) {
-        if (sending) return
-        sending = true; sendFailed = false
-        val ref = issue.nullableString("ref") ?: "#${issue.optLong("id")}"
-        scope.launch {
-            try {
-                model.request("inbox.share", json("ids" to JSONArray(records.map { it.getLong("id") }),
-                    "issue" to issue.getLong("id"), "to" to "session"))
-            } catch (error: Exception) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
-                DuduLog.failure("inbox.share.fail", error)
-                sending = false; sendFailed = true
-                return@launch
-            }
-            sending = false
-            model.toast(word("已转发到 {0}"), ToastKind.Success, args = listOf(ref))
+    DuduSheet(dismiss, canDismiss = chosen == null) {
+        val focus = LocalFocusManager.current
+        fun cancel() {
+            if (sending) return
+            focus.clearFocus()
             chosen = null
-            forwarded()
-            dismiss()
         }
-    }
-    DuduSheet(dismiss, canDismiss = !sending) {
+        fun send(issue: JSONObject) {
+            if (sending) return
+            if (computer != model.state.value.computerId) { dismiss(); return }
+            val message = note.trim()
+            val method = if (message.isEmpty()) "inbox.share" else "inbox.forward"
+            val params = json("ids" to JSONArray(records.map { it.getLong("id") }), "issue" to issue.getLong("id"))
+            if (message.isEmpty()) params.put("to", "session") else params.put("note", message)
+            focus.clearFocus()
+            sending = true
+            sendFailed = false
+            val ref = issue.nullableString("ref") ?: "#${issue.optLong("id")}"
+            scope.launch {
+                try {
+                    model.request(method, params)
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (computer != model.state.value.computerId) dismiss() else sendFailed = true
+                    return@launch
+                } catch (error: Exception) {
+                    DuduLog.failure("inbox.share.fail", error)
+                    sendFailed = true
+                    return@launch
+                } finally {
+                    sending = false
+                }
+                model.toast(word("已转发到 {0}"), ToastKind.Success, args = listOf(ref))
+                chosen = null
+                forwarded()
+                dismiss()
+            }
+        }
         Box(Modifier.fillMaxWidth().height(760.dp)) {
             Page(w("转发"), dismiss) {
                 Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp)) {
                     SearchField(query, w("搜索"), tag = "forward-search", prominent = true) { query = it }
                 }
-                LazyColumn(Modifier.fillMaxSize().testTag("forward-list"), contentPadding = PaddingValues(bottom = 24.dp)) {
+                if (all == null && !failed) ListLoading(Modifier.fillMaxSize())
+                else LazyColumn(Modifier.fillMaxSize().testTag("forward-list"), contentPadding = PaddingValues(bottom = 24.dp)) {
                     if (shown.isEmpty()) item {
                         Box(Modifier.fillMaxWidth().heightIn(min = 160.dp), contentAlignment = Alignment.Center) {
                             when {
@@ -100,17 +135,28 @@ fun ForwardPicker(model: DuduViewModel, records: List<JSONObject>, dismiss: () -
                     if (shown.isNotEmpty()) item { Section(w("最近会话")) }
                     itemsIndexed(shown, key = { _, issue -> issue.getLong("id") }) { index, issue ->
                         GroupRow(index == 0, index == shown.lastIndex, inset = 16, dividerStart = 74, dividerEnd = 14) {
-                            ForwardRow(issue) { sendFailed = false; chosen = issue }
+                            ForwardRow(issue) {
+                                focus.clearFocus()
+                                note = ""
+                                sendFailed = false
+                                chosen = issue
+                            }
                         }
                     }
                 }
             }
             chosen?.let { issue ->
-                BackHandler { if (!sending) chosen = null }
-                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .32f))
-                    .clickable(interactionSource = null, indication = null) { if (!sending) chosen = null },
+                BackHandler { cancel() }
+                BoxWithConstraints(Modifier.matchParentSize().background(Color.Black.copy(alpha = .32f)),
                     contentAlignment = Alignment.Center) {
-                    ForwardConfirmation(issue, records, sending, sendFailed, cancel = { chosen = null }) { send(issue) }
+                    Box(Modifier.matchParentSize().clickable(interactionSource = null, indication = null, onClick = ::cancel))
+                    val compact = maxHeight < 300.dp
+                    ForwardConfirmation(
+                        issue, records, note.takeIf { supportsNote }, { note = it }, sending, sendFailed, compact,
+                        modifier = Modifier.heightIn(max = (maxHeight - if (compact) 12.dp else 32.dp).coerceAtLeast(0.dp))
+                            .widthIn(max = (maxWidth - 32.dp).coerceAtLeast(0.dp)),
+                        cancel = ::cancel, forward = { send(issue) },
+                    )
                 }
             }
         }
@@ -119,34 +165,62 @@ fun ForwardPicker(model: DuduViewModel, records: List<JSONObject>, dismiss: () -
 
 /**
  * The card that asks once more, the iPhone's: 321 dp wide, white with 28 dp corners and a soft shadow, 24 dp inside; 转发给 (13 sp, muted), the conversation (a 40 dp tile and "REF title" in 16 sp
- * medium) 6 dp under it, what goes 18 dp lower on grey, 更改没能保存 in red after a failure, and the two 46 dp buttons: 取消 on the light capsule and 转发 in white on black, a spinner while it goes.
+ * medium) 6 dp under it, what goes 18 dp lower on grey, then the optional note. The body scrolls when the keyboard leaves little room; the two 46 dp buttons stay outside it.
  */
 @Composable
-private fun ForwardConfirmation(issue: JSONObject, records: List<JSONObject>, sending: Boolean, failed: Boolean, cancel: () -> Unit, forward: () -> Unit) {
+private fun ForwardConfirmation(
+    issue: JSONObject, records: List<JSONObject>, note: String?, onNoteChange: (String) -> Unit,
+    sending: Boolean, failed: Boolean, compact: Boolean, modifier: Modifier, cancel: () -> Unit, forward: () -> Unit,
+) {
     val shape = RoundedCornerShape(28.dp)
     val ink = MaterialTheme.colorScheme.onSurface
-    Column(Modifier.width(321.dp).shadow(14.dp, shape, ambientColor = Color.Black.copy(alpha = .13f), spotColor = Color.Black.copy(alpha = .13f))
+    Column(modifier.width(321.dp).shadow(14.dp, shape, ambientColor = Color.Black.copy(alpha = .13f), spotColor = Color.Black.copy(alpha = .13f))
         .background(MaterialTheme.colorScheme.surface, shape).clickable(interactionSource = null, indication = null) {}
-        .padding(24.dp).testTag("forward-card")) {
-        Text(w("转发给"), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TitleTile(issue.optString("title"), 40)
-            Text(conversationName(issue), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        .padding(horizontal = 24.dp, vertical = if (compact) 12.dp else 24.dp).testTag("forward-card")) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Text(w("转发给"), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TitleTile(issue.optString("title"), 40)
+                Text(conversationName(issue), fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            ForwardPreview(records, Modifier.padding(top = 18.dp))
+            if (note != null) ForwardNoteField(note, enabled = !sending, changed = onNoteChange)
+            if (failed) Text(w("更改没能保存"), Modifier.padding(top = 12.dp).testTag("forward-failed"), fontSize = 13.sp, color = Color(0xFFEC1313))
         }
-        ForwardPreview(records, Modifier.padding(top = 18.dp))
-        if (failed) Text(w("更改没能保存"), Modifier.padding(top = 12.dp).testTag("forward-failed"), fontSize = 13.sp, color = Color(0xFFEC1313))
-        Row(Modifier.padding(top = if (failed) 14.dp else 30.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.padding(top = if (failed || compact) 14.dp else 30.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.weight(1f).height(46.dp).duduGlass(CircleShape, glass()).clip(CircleShape)
                 .clickable(enabled = !sending, role = Role.Button, onClick = cancel).testTag("forward-cancel"), contentAlignment = Alignment.Center) {
                 Text(w("取消"), fontSize = 16.sp, fontWeight = FontWeight.Medium, color = ink.copy(alpha = if (sending) .38f else 1f))
             }
             Box(Modifier.weight(1f).height(46.dp).background(ink, CircleShape).clip(CircleShape)
                 .clickable(enabled = !sending, role = Role.Button, onClick = forward).testTag("forward-confirm"), contentAlignment = Alignment.Center) {
-                if (sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.surface)
+                if (sending) DeliveryLoadingMark(modifier = Modifier.size(20.dp), color = MaterialTheme.colorScheme.surface)
                 else Text(w("转发"), fontSize = 16.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.surface)
             }
         }
     }
+}
+
+@Composable
+private fun ForwardNoteField(note: String, enabled: Boolean, changed: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val label = w("留言")
+    val shape = RoundedCornerShape(13.dp)
+    val type = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp, color = colors.onSurface)
+    var focused by remember { mutableStateOf(false) }
+    BasicTextField(note, changed, enabled = enabled, minLines = 1, maxLines = 4, textStyle = type,
+        cursorBrush = SolidColor(DuduStyle.blue),
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp).onFocusChanged { focused = it.isFocused }
+            .semantics { contentDescription = label }.testTag("forward-note"),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(colors.surface, shape)
+                .border(1.dp, if (focused) DuduStyle.blue else colors.onSurface.copy(alpha = .16f), shape)
+                .padding(horizontal = 14.dp, vertical = 13.dp)) {
+                if (note.isEmpty()) Text(label, color = colors.onSurfaceVariant, style = type)
+                inner()
+            }
+        },
+    )
 }
 
 /** A conversation as the home list draws it: its tile, "REF title" in one line, the Agent's logo at the right. */

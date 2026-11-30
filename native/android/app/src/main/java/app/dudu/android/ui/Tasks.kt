@@ -119,7 +119,7 @@ fun TasksScreen(model: DuduViewModel, back: () -> Unit = model::backRoute,
         reading = true
         if (tasks.isEmpty() && load != ListLoad.Loaded) load = ListLoad.Loading
         try {
-            val fresh = model.request("tasks.list").rows("tasks")
+            val fresh = model.read("tasks.list").rows("tasks")
             val current = tasks.associateBy { it.optString("id") }
             tasks = fresh.map { task -> current[task.optString("id")]?.takeIf { it.optInt("revision") > task.optInt("revision") } ?: task }
             load = ListLoad.Loaded
@@ -252,7 +252,8 @@ fun TasksScreen(model: DuduViewModel, back: () -> Unit = model::backRoute,
         // The page of its own reads again when it is pulled down (the iPhone's `refreshable`); the sheets do not.
         PullRefresh(!quick && sessionId == null, pulling, { scope.launch { pulling = true; refresh(); pulling = false } },
             if (quick) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = if (quick) 0.dp else 24.dp)) {
+        if (visible.isEmpty() && load == ListLoad.Loading) ListLoading(Modifier.fillMaxSize())
+        else LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = if (quick) 0.dp else 24.dp)) {
             if (visible.isEmpty()) item {
                 Box(Modifier.fillParentMaxWidth().then(if (quick) Modifier.heightIn(min = 82.dp)
                     else if (sessionId != null) Modifier.heightIn(min = 160.dp) else Modifier.fillParentMaxHeight()),
@@ -556,7 +557,7 @@ fun TaskScreen(route: Route, state: UiState, model: DuduViewModel,
         background = if (editing) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer,
         close = close?.takeUnless { editing }?.let { action -> { if (!actions.busy && activeAction == null) action() } }, top = {
         if (editing) TextButton(onClick = { save() }, enabled = valid && !actions.busy && !saving && (isNew || dirty), modifier = Modifier.testTag("save-task")) {
-            if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text(stringResource(R.string.save))
+            if (saving) DeliveryLoadingMark(modifier = Modifier.size(18.dp)) else Text(stringResource(R.string.save))
         }
     }) {
         if (editing) Form {
@@ -735,7 +736,7 @@ private fun TaskDetail(task: JSONObject?, runs: List<JSONObject>, historyFailed:
                 if (hasMore) {
                     HorizontalDivider(thickness = .5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(enabled = !loadingMore, onClick = loadMore), contentAlignment = Alignment.Center) {
-                        if (loadingMore) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = muted)
+                        if (loadingMore) DeliveryLoadingMark(modifier = Modifier.size(18.dp), color = muted)
                         else Text(w("加载更多"), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
                 }

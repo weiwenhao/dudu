@@ -189,7 +189,7 @@ export function assistantTools({ assistant, issues, assignment, dashboard, nativ
       return { outcome: 'success', notice: INBOX_NOTICE, ...got, ...detail, record: { ...got.record, ...detail?.record } };
     }),
     ...Object.entries({
-      share: 'Forward collected records to an issue or its agent session through the same action as the inbox UI. to=session sends their source, sender, time and context, then associates and marks them handled only after successful delivery. Never replace this with sessions_send or copied text.',
+      share: 'Forward collected records to an issue or its agent session through the same action as the inbox UI. to=session sends their source, sender, time and context with any optional note above them, then associates and marks them handled only after successful delivery. Never replace this with sessions_send or copied text.',
       done: 'Mark collected records handled when the owner asks.',
       restore: 'Restore deleted records or remove their handled mark when the owner asks.',
       delete: 'Delete the collected records the owner requested, keeping deduplication history.',

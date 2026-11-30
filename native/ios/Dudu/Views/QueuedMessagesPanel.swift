@@ -165,9 +165,7 @@ private struct QueueActionLabel: View {
             .frame(width: 44, height: 44)
             .overlay {
                 if showsProgress {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(DuduStyle.chatSecondary)
+                    DuduLoadingRing(size: 16, color: DuduStyle.chatSecondary)
                 }
             }
             .contentShape(Rectangle())
@@ -279,7 +277,7 @@ struct QueuedMessageEditor: View {
                         onSave(text)
                     } label: {
                         if isSaving {
-                            ProgressView()
+                            DuduLoadingRing()
                                 .accessibilityIdentifier("queue.editor.saving")
                         } else {
                             Text(L10n.text("保存"))

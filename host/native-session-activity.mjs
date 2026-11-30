@@ -11,6 +11,38 @@ const OUTPUT_LIMIT = 64 * 1024;
 const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max = 300) => typeof value === 'string' ? value.slice(0, max) : '';
 const modes = new Set(['one-shot', 'continuable', 'unknown']);
+const milliseconds = (value) => Number.isFinite(value) && value >= 0;
+
+function timingOf(values) {
+  const timing = values.subagentTiming;
+  if (!milliseconds(timing?.settledMs)) return undefined;
+  const active = timing.active;
+  return {
+    settledMs: timing.settledMs,
+    ...(milliseconds(active?.since) && milliseconds(active?.through)
+      ? { active: { since: active.since, through: active.through } } : {}),
+  };
+}
+
+function sharedTasksOf(values, members) {
+  const team = values.agentTeam;
+  if (team?.enabled !== true || !Array.isArray(team.tasks)) return [];
+  const tasks = team.tasks.filter((task) => record(task) && typeof task.id === 'string'
+    && ['pending', 'in_progress', 'completed'].includes(task.status));
+  const completed = new Set(tasks.filter((task) => task.status === 'completed').map((task) => task.id));
+  return tasks.slice(0, MAX_MEMBERS).map((task) => {
+    const ownerId = text(task.ownerId, 256);
+    const ownerName = text(task.ownerName || members.find((member) => member.id === ownerId)?.name || ownerId);
+    return {
+      id: text(task.id, 256), subject: text(task.subject, 2000),
+      description: text(task.description, 16000), status: task.status,
+      ...(ownerId ? { ownerId } : {}),
+      ...(ownerName ? { ownerName } : {}),
+      ready: typeof task.ready === 'boolean' ? task.ready
+        : !Array.isArray(task.blockedBy) || task.blockedBy.every((id) => completed.has(id)),
+    };
+  });
+}
 
 /** Native, session-scoped views over DSH's existing projections and non-consuming job observations. */
 export function createNativeSessionActivity({ remote, rowOf, summaryOf, streamHandle, fail }) {
@@ -39,12 +71,17 @@ export function createNativeSessionActivity({ remote, rowOf, summaryOf, streamHa
     const session = { ...summaryOf(source), ...(subagent ? { subagent } : {}) };
     const selection = values.modelSelection?.next ?? values.modelSelection?.lastUsed;
     const completed = values.subagentTiming?.lastTurnCompleted === true;
+    const running = entry?.activity === 'running'
+      || entry?.activity === undefined && session.status === 'running' && session.backgroundOnly !== true;
+    const timing = timingOf(values);
     return {
       id, session,
       name: text(entry?.label || entry?.description || entry?.name || session.title),
       ...(selection?.provider && selection?.model ? { modelId: `${selection.provider}:${selection.model}` } : {}),
       state: session.status === 'running' ? 'working' : entry?.phase === 'failed' ? 'failed'
         : completed ? 'completed' : session.status === 'waiting' ? 'blocked' : 'idle',
+      activity: running ? 'running' : completed ? 'completed' : 'idle',
+      ...(timing ? { timing } : {}),
       canOpen: Boolean(subagent && entry?.mode !== 'external' && entry?.phase !== 'failed' && entry?.phase !== 'provisioning'),
     };
   }
@@ -86,7 +123,8 @@ export function createNativeSessionActivity({ remote, rowOf, summaryOf, streamHa
       const subagent = addressable && modes.has(mode) ? { parentSessionId: id, mode } : undefined;
       return memberOf(childId, childRow, childValues, entry, subagent);
     });
-    return { members: [root, ...members] };
+    const roster = [root, ...members];
+    return { members: roster, tasks: sharedTasksOf(values, roster) };
   }
 
   async function firstFrame(endpoint, request, read) {

@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -45,6 +44,7 @@ import app.dudu.android.data.ApiFailure
 import app.dudu.android.data.DuduLog
 import app.dudu.android.data.json
 import app.dudu.android.data.nullableString
+import app.dudu.android.data.retryConnectionRead
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,21 +64,28 @@ internal class TurnFilePreview {
     var loadingId by mutableStateOf<String?>(null)
     var failure by mutableStateOf<String?>(null)
     private var job: Job? = null
+    private var retryAction: (() -> Unit)? = null
 
     fun open(delivered: JSONObject, sessionId: String, model: DuduViewModel, context: android.content.Context,
         scope: kotlinx.coroutines.CoroutineScope) {
         if (loadingId != null) return
         val id = delivered.optString("id", delivered.optString("path"))
+        val computer = model.state.value.computerId
         loadingId = id
         failure = null
+        retryAction = {
+            if (computer == model.state.value.computerId) open(delivered, sessionId, model, context, scope)
+        }
         job = scope.launch {
             try {
                 val params = json("id" to sessionId, "kind" to delivered.optString("kind"), "seq" to delivered.optLong("seq")).apply {
                     if (delivered.has("callSeq") && !delivered.isNull("callSeq")) put("callSeq", delivered.getLong("callSeq"))
                     if (delivered.has("index") && !delivered.isNull("index")) put("index", delivered.getInt("index"))
                 }
-                val payload = model.attachment("session.file", params)
-                val written = withContext(Dispatchers.IO) { writePreview(context, payload) }
+                val (payload, written) = retryConnectionRead(isCurrent = { computer == model.state.value.computerId }) {
+                    val payload = model.attachment("session.file", params)
+                    payload to withContext(Dispatchers.IO) { writePreview(context, payload) }
+                }
                 if (loadingId == id) {
                     type = payload.nullableString("mediaType")?.substringBefore(';') ?: mediaType(written.name)
                     file = written
@@ -98,7 +105,9 @@ internal class TurnFilePreview {
         shown?.parentFile?.let { folder -> Thread { folder.deleteRecursively() }.start() }
     }
 
-    fun cancelPending() { job?.cancel(); job = null; loadingId = null }
+    fun retry() { retryAction?.invoke() }
+
+    fun cancelPending() { job?.cancel(); job = null; loadingId = null; retryAction = null }
 }
 
 /** Copies a run of the app left behind are removed before the first preview of this one (the iPhone's `ConversationFileStorage.initialized`). */
@@ -143,7 +152,7 @@ internal fun DeliveredFileRow(file: JSONObject, title: String, preview: TurnFile
             .heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 12.dp).testTag("chat-file-$id"),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-                if (preview.loadingId == id) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = chatSecondary())
+                if (preview.loadingId == id) DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = chatSecondary())
                 else Glyph(DuduGlyphs.file, size = 22, tint = chatSecondary())
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -168,10 +177,10 @@ internal fun DeliveredFileRow(file: JSONObject, title: String, preview: TurnFile
 internal fun deliveredTitle(file: JSONObject, files: List<JSONObject>): String =
     if (files.count { it.optString("name") == file.optString("name") } > 1) file.optString("path") else file.optString("name")
 
-/** The preview of a list of delivered files (the iPhone's `TurnFilePreviewPresentation`): what could not be read, red, 14 sp, under the list, and the file being shown. */
+/** The preview of a list of delivered files, with the list's shared retry control. */
 @Composable
 internal fun TurnFilePreviewPresentation(preview: TurnFilePreview) {
-    preview.failure?.let { Text(if (it == "UNREADABLE") w("无法读取这个文件") else problemText(it), fontSize = 14.sp, color = chatError()) }
+    if (preview.failure != null) ListFailure("", Modifier.padding(vertical = 14.dp), preview::retry)
     preview.file?.let { shown -> FilePreviewPage(shown, preview.type) { preview.close() } }
     // The list going away ends its preview and removes the copy on the phone.
     DisposableEffect(preview) { onDispose { preview.cancelPending(); preview.close() } }

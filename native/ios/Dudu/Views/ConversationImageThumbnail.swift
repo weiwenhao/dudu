@@ -96,25 +96,11 @@ struct ConversationImageThumbnail: View {
     }
 }
 
-/// Matches the Android attachment tile's 20-point indeterminate arc and rounded 2-point stroke.
+/// The shared loading ring in the attachment tile's existing 20-point slot.
 private struct ThumbnailLoadingRing: View {
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.conversationIsCovered) private var isCovered
-
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion || isCovered || scenePhase != .active)) { timeline in
-            let period = 1.332
-            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
-            let sweep = reduceMotion ? 0.25 : 0.1 + 0.55 * (1 - cos(phase * 2 * .pi)) / 2
-            Circle()
-                .trim(from: 0, to: sweep)
-                .stroke(DuduStyle.ink, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .frame(width: 18, height: 18)
-                .rotationEffect(.degrees(reduceMotion ? -90 : 360 * (phase - sweep / 2) - 90))
-        }
-        .frame(width: 20, height: 20)
-        .accessibilityRepresentation { ProgressView() }
+        DuduLoadingRing(size: 24, color: DuduStyle.ink)
+            .frame(width: 20, height: 20)
     }
 }
 

@@ -29,16 +29,8 @@ struct SessionTasksSheet: View {
 
     private var sessionID: String { request.session.id }
 
-    private func belongs(_ task: ScheduledTask) -> Bool {
-        switch task.target.mode {
-        case "existing": return task.target.sessionId == sessionID
-        case "reuse": return task.sessionId == sessionID
-        default: return false
-        }
-    }
-
     /// The order of the tasks page: the newest made first within each state; the ones that are on, then the paused.
-    private var mine: [ScheduledTask] { model.tasks.filter(belongs) }
+    private var mine: [ScheduledTask] { model.tasks.filter { $0.belongs(toSession: sessionID) } }
     private var current: [ScheduledTask] { mine.filter { $0.status == "active" } + mine.filter { $0.status == "paused" } }
     private var finished: [ScheduledTask] { mine.filter { $0.status == "ended" } }
     private var finishedIsOpen: Bool { finishedOpen ?? current.isEmpty }
@@ -124,6 +116,7 @@ struct SessionTasksSheet: View {
             title: request.panel.title,
             onClose: { dismiss() },
             centersTitle: true,
+            loading: mine.isEmpty && model.state == .loading,
             actions: {}, filters: {}
         ) {
             content
@@ -137,8 +130,7 @@ struct SessionTasksSheet: View {
         if mine.isEmpty {
             switch model.state {
             case .loading:
-                ProgressView().tint(DuduStyle.chatSecondary)
-                    .frame(maxWidth: .infinity, minHeight: 140)
+                Color.clear.frame(height: 140)
             case .failed:
                 VStack(spacing: 14) {
                     Text(L10n.text("任务没能加载"))

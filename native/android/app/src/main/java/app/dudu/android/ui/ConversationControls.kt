@@ -285,7 +285,7 @@ fun Approval(approval: JSONObject, sessionId: String, model: DuduViewModel, open
         .border(.5.dp, divider, card).testTag("plan-review")) {
         Row(Modifier.fillMaxWidth().background(warning.copy(alpha = .11f)).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (responding) CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = chatSecondary())
+            if (responding) DeliveryLoadingMark(modifier = Modifier.size(10.dp), color = chatSecondary())
             else Box(Modifier.size(8.dp).background(warning, CircleShape))
             Text(w("计划待审"), Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = warning)
             if (!detail.isNullOrEmpty()) Row(Modifier.heightIn(min = 32.dp).clickable(role = Role.Button, onClick = openFull).testTag("plan-full"),

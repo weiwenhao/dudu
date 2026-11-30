@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// The reference's thin, fading ring, shared by connection and message delivery progress.
+/// The shared thin, fading ring for loading and message delivery.
 struct DuduLoadingRing: View {
     var size: CGFloat = 22
     var color: Color = DuduStyle.muted
@@ -13,6 +13,7 @@ struct DuduLoadingRing: View {
         LoadingRingSurface(color: UIColor(color), animates: !reduceMotion && !covered && scenePhase == .active)
             .frame(width: size, height: size)
             .allowsHitTesting(false)
+            .accessibilityRepresentation { ProgressView() }
     }
 }
 

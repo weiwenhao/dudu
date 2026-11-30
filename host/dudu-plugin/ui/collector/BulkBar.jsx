@@ -1,4 +1,4 @@
-import { forwardRef, useState } from 'react';
+import { forwardRef, useRef, useState } from 'react';
 import { Check, CheckCheck, Forward, Trash2, X } from 'lucide-react';
 import { Button } from '../components/button.jsx';
 import { MenuIcon } from '../components/menu-icon.jsx';
@@ -29,11 +29,21 @@ const Action = forwardRef(function Action({ level, label, icon: Icon, ...props }
 /** An action of the bar that opens the list of conversations the ticked rows are forwarded to. */
 function Share({ level, label, icon, request, onSelect }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef(null);
+  const confirming = useRef(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild><Action level={level} label={label} icon={icon} /></PopoverTrigger>
-      <PopoverContent side="top" align="center" className="w-80" aria-label={label} onKeyDown={pickerKeys}>
-        <ConversationPicker request={request} onSelect={(issue) => { setOpen(false); onSelect(issue); }} />
+      <PopoverTrigger asChild><Action ref={trigger} level={level} label={label} icon={icon} /></PopoverTrigger>
+      <PopoverContent side="top" align="center" className="w-80" aria-label={label} onKeyDown={pickerKeys}
+        onCloseAutoFocus={(event) => {
+          if (confirming.current) event.preventDefault();
+          confirming.current = false;
+        }}>
+        <ConversationPicker request={request} onSelect={(issue) => {
+          confirming.current = true;
+          setOpen(false);
+          onSelect(issue, trigger.current);
+        }} />
       </PopoverContent>
     </Popover>
   );

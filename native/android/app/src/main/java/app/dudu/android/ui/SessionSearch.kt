@@ -73,7 +73,8 @@ fun SessionSearchPage(sessions: List<JSONObject>, state: UiState, model: DuduVie
                 IconButton(onClick = { focus.clearFocus(); back() }) { BarGlyph(DuduGlyphs.back, w("返回")) }
                 Box(Modifier.weight(1f)) { SearchField(query, w("搜索对话内容…"), "session-search", autoFocus = true, capsule = true) { query = it } }
             }
-            LazyColumn(Modifier.fillMaxSize()) {
+            if (busy && rows.isEmpty()) ListLoading(Modifier.fillMaxSize())
+            else LazyColumn(Modifier.fillMaxSize()) {
                 problem?.let { code -> item { Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(problemText(code), Modifier.weight(1f), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     IconButton(onClick = { retry++ }) { Glyph(DuduGlyphs.completeContext, w("重试"), 16) }
@@ -100,10 +101,7 @@ fun SessionSearchPage(sessions: List<JSONObject>, state: UiState, model: DuduVie
                         }
                     }
                 }
-                if (busy) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                } }
-                else if (phrase.isNotEmpty() && rows.isEmpty() && problem == null) item {
+                if (!busy && phrase.isNotEmpty() && rows.isEmpty() && problem == null) item {
                     Text(w("没有匹配的会话"), Modifier.padding(24.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

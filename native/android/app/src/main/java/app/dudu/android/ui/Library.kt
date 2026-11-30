@@ -205,7 +205,9 @@ fun CollectorScreen(model: DuduViewModel, back: () -> Unit = model::backRoute,
         refreshing += target
         if (itemsByTab[target] == null) loads[target] = ListLoad.Loading
         try {
-            val result = model.inboxList(json("tab" to target))
+            val result = retryConnectionRead(isCurrent = { computer == model.state.value.computerId }) {
+                model.inboxList(json("tab" to target))
+            }
             val fresh = result.rows("items")
             itemsByTab[target] = fresh
             totals[target] = result.optInt("total", fresh.size)
@@ -224,7 +226,9 @@ fun CollectorScreen(model: DuduViewModel, back: () -> Unit = model::backRoute,
         if (loadingMore) return
         loadingMore = true
         try {
-            val result = model.inboxList(json("tab" to wanted, "cursor" to cursor))
+            val result = retryConnectionRead(isCurrent = { computer == model.state.value.computerId }) {
+                model.inboxList(json("tab" to wanted, "cursor" to cursor))
+            }
             val known = itemsByTab[wanted].orEmpty().map { it.getLong("id") }.toSet()
             itemsByTab[wanted] = itemsByTab[wanted].orEmpty() + result.rows("items").filter { it.getLong("id") !in known }
             cursors[wanted] = result.nullableString("nextCursor")
@@ -331,7 +335,8 @@ fun CollectorScreen(model: DuduViewModel, back: () -> Unit = model::backRoute,
                 bottom = if (sheet) 20 else 6) { tab = it }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-        LazyColumn(Modifier.fillMaxSize().testTag("collector-list"), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
+        if (items.isEmpty() && load == ListLoad.Loading) ListLoading(Modifier.fillMaxSize())
+        else LazyColumn(Modifier.fillMaxSize().testTag("collector-list"), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
             if (items.isEmpty()) item {
                 val homeFailure = !sheet && load == ListLoad.Failed
                 Box(Modifier.fillParentMaxWidth().then(when {
@@ -408,10 +413,10 @@ fun CollectorScreen(model: DuduViewModel, back: () -> Unit = model::backRoute,
                 }
                 }
             }
-            // The next page comes by itself when the end of the list is reached (the iPhone's spinner row).
+            // The next page comes by itself when the end of the list is reached.
             if (next != null && items.isNotEmpty()) item(key = "more-$next") {
                 LaunchedEffect(next) { loadMore() }
-                ListLoading(Modifier.height(44.dp))
+                Spacer(Modifier.height(1.dp))
             }
         }
         }

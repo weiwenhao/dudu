@@ -40,7 +40,7 @@ struct NativeSettingsToolbarActions: View {
                         saveButton(save, model: model)
                     }
                 } else if model.busy {
-                    ProgressView().tint(DuduStyle.muted)
+                    DuduLoadingRing()
                         .frame(width: 44, height: 44)
                 }
                 if let page = model.page, !page.additionLinks.isEmpty || page.environmentItem != nil {
@@ -65,7 +65,7 @@ struct NativeSettingsToolbarActions: View {
         } label: {
             Group {
                 if model.busy || model.isPreviewing {
-                    ProgressView().tint(DuduStyle.ink)
+                    DuduLoadingRing(color: DuduStyle.ink)
                 } else {
                     Text(save.title).font(.system(size: 15, weight: .medium))
                 }
@@ -127,6 +127,8 @@ private struct SettingsPageView: View {
     let topInset: CGFloat
     let report: SettingsReport
     @Environment(\.conversationIsCovered) private var isCovered
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var retryRevision = 0
     @State private var revealed: String?
     @State private var confirming: PendingConfirm?
     @State private var switches: [String: Bool] = [:]
@@ -169,10 +171,13 @@ private struct SettingsPageView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.load(using: store) }
+        .overlay {
+            if model.state == .loading { DuduLoadingRing() }
+        }
         .background(DuduStyle.settingsBackground)
         .accessibilityIdentifier("settings.page")
-        .task(id: "\(model.id)/\(store.connectionRevision)/\(store.status)/\(model.page?.poll ?? 0)/\(isCovered)") {
-            guard !isCovered else { return }
+        .task(id: "\(model.id)/\(store.connectionRevision)/\(store.status)/\(model.page?.poll ?? 0)/\(isCovered)/\(retryRevision)/\(scenePhase == .active)") {
+            guard !isCovered, scenePhase == .active else { return }
             await keepRead()
         }
         .task(id: "\(previewKey)/\(isCovered)") {
@@ -207,25 +212,10 @@ private struct SettingsPageView: View {
     private var content: some View {
         switch model.state {
         case .loading:
-            ProgressView()
-                .controlSize(.regular)
-                .tint(DuduStyle.muted)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 80)
+            Color.clear
         case .failed:
-            VStack(spacing: 14) {
-                Text(L10n.text("配置加载失败"))
-                    .font(.system(size: 15))
-                    .foregroundStyle(DuduStyle.muted)
-                Button { Task { await model.load(using: store) } } label: {
-                    Text(L10n.text("重试"))
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(DuduStyle.ink)
-                        .padding(.horizontal, 20)
-                        .frame(height: 44)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(DuduGlassCapsuleButtonStyle())
+            ListLoadFailure(message: L10n.text("配置加载失败"), retryIdentifier: "settings.retry") {
+                retryRevision += 1
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 80)
@@ -585,7 +575,7 @@ private struct SettingsPageView: View {
     @ViewBuilder
     private func capsule(_ button: SettingsButton, row: SettingsItem) -> some View {
         if button.style == "busy" {
-            ProgressView().tint(DuduStyle.muted).frame(minWidth: 32, minHeight: 32)
+            DuduLoadingRing().frame(minWidth: 32, minHeight: 32)
         } else if button.style == "link" {
             // Muse's word on the right of a connectors row: 连接 / 重新登录, in the accent colour.
             Button {

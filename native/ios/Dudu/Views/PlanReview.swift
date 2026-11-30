@@ -24,7 +24,7 @@ struct PlanReviewCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 if isResponding {
-                    ProgressView().controlSize(.mini)
+                    DuduLoadingRing(size: 12)
                 } else {
                     Circle().fill(DuduStyle.chatWarning).frame(width: 8, height: 8)
                 }

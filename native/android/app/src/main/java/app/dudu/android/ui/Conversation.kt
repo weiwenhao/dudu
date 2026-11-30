@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -91,10 +92,10 @@ private const val END = 1_000_000
 @Composable
 fun ConversationPage(state: UiState, model: DuduViewModel) {
     val list = rememberLazyListState()
+    val composerHeight = remember { mutableIntStateOf(0) }
     val coroutine = rememberCoroutineScope()
     val session = state.session
     val actions = rememberActions()
-    var menu by remember { mutableStateOf(false) }
     var controls by remember { mutableStateOf(false) }
     var permissions by remember { mutableStateOf(false) }
     var attachmentMenu by remember { mutableStateOf(false) }
@@ -525,17 +526,7 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
                         BarGlyph(DuduGlyphs.back, stringResource(R.string.back))
                     }
                 }, actions = {
-                    Box {
-                        IconButton(onClick = { menu = true }, enabled = session != null) { Glyph(DuduGlyphs.options, stringResource(R.string.more)) }
-                        DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem(text = { Text(w("智能体团队")) }, leadingIcon = { Glyph(DuduGlyphs.team, size = 18) },
-                                onClick = { menu = false; model.navigate(Route("activity", target = "team")) })
-                            DropdownMenuItem(text = { Text(w("后台任务")) }, leadingIcon = { Glyph(DuduGlyphs.stateWorking, size = 18) },
-                                onClick = { menu = false; model.navigate(Route("activity", target = "jobs")) })
-                            DropdownMenuItem(text = { Text(w("定时任务")) }, leadingIcon = { Glyph(DuduGlyphs.schedule, size = 18) },
-                                onClick = { menu = false; model.navigate(Route("session-tasks")) })
-                        }
-                    }
+                    SessionActivityMenu(session, state.connected, model, computerId = state.computerId)
                 },
             )
         },
@@ -582,7 +573,8 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
                             }
                         }
                     }
-                    Surface(Modifier.fillMaxWidth().alpha(if (capture.active) 0f else 1f),
+                    Surface(Modifier.fillMaxWidth().onSizeChanged { composerHeight.intValue = it.height }
+                        .alpha(if (capture.active) 0f else 1f),
                         shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(.75.dp, MaterialTheme.colorScheme.outlineVariant)) {
                         Column {
@@ -673,13 +665,13 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
                                         val label = w("停止任务")
                                         Box(Modifier.size(34.dp).background(Color(0xFFB8DBFD), CircleShape).semantics { contentDescription = label },
                                             contentAlignment = Alignment.Center) {
-                                            if (stopping || state.sending) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 1.5.dp, color = Color(0xFF17181B))
+                                            if (stopping || state.sending) DeliveryLoadingMark(modifier = Modifier.size(17.dp), color = Color(0xFF17181B))
                                             else Box(Modifier.size(14.dp).background(Color(0xFF17181B), RoundedCornerShape(3.dp)))
                                         }
                                     } else if (canSend) IconButton(onClick = ::submit, modifier = Modifier.size(44.dp).testTag("send"),
                                         enabled = session != null && !state.sending && !goalWorking && !actions.busy) {
                                         Box(Modifier.size(34.dp).background(Color(0xFFB8DBFD), CircleShape), contentAlignment = Alignment.Center) {
-                                            if (state.sending || goalWorking) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 1.5.dp, color = Color(0xFF17181B))
+                                            if (state.sending || goalWorking) DeliveryLoadingMark(modifier = Modifier.size(17.dp), color = Color(0xFF17181B))
                                             else Glyph(DuduGlyphs.send, stringResource(R.string.send), size = 20, tint = Color(0xFF17181B))
                                         }
                                     }
@@ -694,7 +686,7 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
         // Keep the list behind the floating composer. Reserve its height at the end so the latest item can clear it.
         val underBar = insets.calculateBottomPadding()
         val historyBackdrop = if (state.readOnly || capture.active) Modifier else Modifier.composerBottomBlur(
-            MaterialTheme.colorScheme.background, WindowInsets.navigationBars.exclude(WindowInsets.ime),
+            MaterialTheme.colorScheme.background, composerHeight, WindowInsets.navigationBars.exclude(WindowInsets.ime),
         )
         Box(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding())) {
             if (session == null) Box(Modifier.align(Alignment.Center).padding(bottom = underBar)) { DeliveryLoadingMark(22) }
@@ -756,9 +748,8 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
             }
             if (state.pageLoading) {
                 val earlier = w("加载更早")
-                CircularProgressIndicator(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(18.dp)
-                    .semantics { contentDescription = earlier }.testTag("chat-history-loading"),
-                    strokeWidth = 2.dp, color = chatTertiary())
+                DeliveryLoadingMark(modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(18.dp)
+                    .semantics { contentDescription = earlier }.testTag("chat-history-loading"), color = chatTertiary())
             }
             // The iPhone's button: a 44 dp circle in the middle over the composer, for a reader who has left the end. It fades in 200 ms
             // and lands on the very end of the history.
@@ -874,7 +865,7 @@ private fun MessageView(message: Message, state: UiState, model: DuduViewModel, 
                 ToolCallRow(call, session) { openTool(it, session, model) }
             }
             if (showsProcess && message.streaming) Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                DeliveryLoadingMark(modifier = Modifier.size(12.dp))
                 if (message.text.isBlank()) Text(w("深度求索中 ···"), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodySmall)
             }
             // The iPhone's message menu: 复制 and 选择 (a page where part of the words can be chosen); in 嘟嘟's conversation, a group chat, 复制 and 删除, which hides the lines (all of a

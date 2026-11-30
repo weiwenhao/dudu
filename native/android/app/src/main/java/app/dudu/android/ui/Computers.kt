@@ -112,7 +112,7 @@ fun ComputerList(state: UiState, model: DuduViewModel, selected: () -> Unit = mo
 private fun ReconnectRow(connecting: Boolean, tag: String, enabled: Boolean = true, action: () -> Unit) {
     SettingsCardRow(DuduGlyphs.reconnect, if (connecting) w("正在连接…") else w("重新连接"), enabled = enabled && !connecting, tag = tag,
         leading = if (connecting) { {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         } } else null, action = action)
 }
 
@@ -180,8 +180,7 @@ fun ComputerScreen(route: Route, state: UiState, model: DuduViewModel) {
             }
         }, enabled = canEdit && drafts != null && !actions.busy && !connecting,
             modifier = Modifier.size(44.dp).duduGlass(CircleShape, glass()).testTag("save-addresses")) {
-            if (actions.busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.5.dp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (actions.busy) DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             else BarGlyph(DuduGlyphs.check, w("保存"))
         }
     }) {

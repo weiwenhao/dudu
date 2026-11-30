@@ -363,7 +363,7 @@ fun Attachment(sessionId: String, file: JSONObject, seq: Long?, model: DuduViewM
             thumbnail?.let { Image(it, stringResource(R.string.image),
                 if (imageStyle == AttachmentImageStyle.Inline) Modifier.fillMaxWidth().heightIn(max = 240.dp) else Modifier.matchParentSize(),
                 contentScale = if (imageStyle == AttachmentImageStyle.Inline) ContentScale.Fit else ContentScale.Crop) }
-            if (loading) CircularProgressIndicator(Modifier.size(if (imageStyle == AttachmentImageStyle.Queue) 14.dp else 20.dp), strokeWidth = 2.dp)
+            if (loading) DeliveryLoadingMark(modifier = Modifier.size(if (imageStyle == AttachmentImageStyle.Queue) 14.dp else 20.dp))
             if (imageStyle == AttachmentImageStyle.Queue) {
                 if (payload == null && !loading) Glyph(DuduGlyphs.image, file.optString("name"), 16, chatTertiary())
             } else if (actions.error != null) TextButton(onClick = { read() }) { Text(stringResource(R.string.retry)) }

@@ -8,9 +8,24 @@ Read the root `AGENTS.md` first. Its design, wording, data safety and testing
 rules apply here. The owner approved Android emulator E2E for the initial
 implementation on 2026-11-17; that is not standing permission for future tasks.
 
+The owner's 2026-12-01 follow-up keeps the reviewed search, inbox, settings,
+task, todo, tool and file panels retrying after every read failure. Passive
+reads recover through `retryConnectionRead`. Show loading only before any data
+has been loaded. Existing content, including a loaded empty result, remains
+visible while refreshes retry silently in the background.
+Do not show a load-failure message or a manual retry button for these reads.
+Retry work belongs to the visible screen and its original computer or session.
+Mutations retain their existing single-attempt contracts. Runtime visuals need
+their own authorized review.
+
 The owner removed “在新对话中分支” from the phone on 2026-11-21. Keep it out of
 the message menu and do not send `session.fork` from Android. Retain the existing
 copy and Dudu-group actions and their native popup components.
+
+The owner's 2026-12-01 loading review uses `DeliveryLoadingMark`, the counterpart
+of iOS `DuduLoadingRing`, for App-rendered indeterminate spinners. Center initial page
+loading in the available content viewport below its toolbar and filters.
+A card, button or attachment centers its own inline indicator within its content area.
 
 The owner's later 2026-11-21 Desktop menu screenshot supersedes the earlier
 iPhone system-symbol counterparts for homepage context actions. Both phones use
@@ -48,6 +63,16 @@ The approved homepage reference is
 `.local/designs/android-home-2026-11-17/`. Reuse the existing Dudu and Agent
 assets and the established title avatars. Use the approved Material 3 popup
 components. Check rendered results separately from functional assertions.
+
+The owner approved `.local/designs/subagent-list-2026-11-30/` for both phones on
+2026-11-30. `ActivityScreen` shows 子智能体 and 共享任务 with the iPhone's card
+geometry, names, activity marks and elapsed time. Child counts exclude the
+current session. Running marks rotate, completed marks are green dots, inactive
+marks are grey dots, and pending task dependencies use amber dots. A shared task
+expands its 负责人 and description in place, one task at a time. The same
+`session.team` response supplies optional activity, timing and tasks, and the
+existing child conversation route opens its read-only history. Build, lint and
+targeted unit checks passed. Runtime visuals and gestures remain unverified.
 
 The owner approved the compact mobile homepage on 2026-11-20 (“直接实现吧”;
 `.local/designs/mobile-bottom-navigation-compact-2026-11-20/`). Its four roots

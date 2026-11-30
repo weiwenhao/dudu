@@ -31,12 +31,14 @@ test('switching to warm history publishes before resume settles and does not rea
   assert.equal(cached.releases, 1);
 });
 
-test('background resume failure revokes the cached reference, and switching away cancels late answers', async () => {
+test('background resume failure revokes the cached reference and switching away cancels recovery', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const closeFirst of [false, true]) {
     const cached = reference('a');
     const resumed = Promise.withResolvers<{ sessionId: string }>();
     const changes: any[] = [];
-    const stop = watchRetainedSession({ id: 4 }, () => resumed.promise, {
+    let resumes = 0;
+    const stop = watchRetainedSession({ id: 4 }, () => { resumes++; return resumed.promise; }, {
       retainCachedSession: () => cached,
       retainSession: () => { throw new Error('Must not reopen after a refused/cancelled restore'); },
     }, (value: unknown) => changes.push(value));
@@ -45,8 +47,12 @@ test('background resume failure revokes the cached reference, and switching away
     await flush();
     assert.equal(cached.releases, 1);
     assert.equal(changes.length, closeFirst ? 1 : 2);
-    if (!closeFirst) assert.deepEqual(changes[1], { reference: null, failed: true });
+    if (!closeFirst) assert.deepEqual(changes[1], { reference: null, failed: false });
     stop();
+    t.mock.timers.tick(60_000);
+    await flush();
+    assert.equal(resumes, 1);
+    assert.equal(changes.length, closeFirst ? 1 : 2);
     assert.equal(cached.releases, 1, 'the preview releases once and never releases the history cache owner');
   }
 });
@@ -106,13 +112,45 @@ test('a cold startup that takes longer than fifteen seconds stays pending and pu
   }
 });
 
-test('real opening failures report only their stage and timing; a cancelled opening never reports a failure', async () => {
+test('a stalled history load expires at one minute and releases a late reference', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const acquired = Promise.withResolvers<ReturnType<typeof reference>>();
+  const opened = reference('large');
+  const changes: any[] = [];
+  let signal: AbortSignal | undefined;
+  const stop = watchRetainedSession({ id: 8, session: 'dsh:large' }, async () => ({ sessionId: 'large' }), {
+    retainSession: (_target: unknown, options: any) => { signal = options.signal; return acquired.promise; },
+  }, (value: unknown) => changes.push(value));
+  try {
+    await flush();
+    t.mock.timers.tick(59_999);
+    await flush();
+    assert.equal(signal?.aborted, false);
+    assert.deepEqual(changes, []);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(signal?.aborted, true);
+    assert.deepEqual(changes, [{ reference: null, failed: true }]);
+    acquired.resolve(opened);
+    await flush();
+    assert.equal(opened.releases, 1);
+    assert.equal(changes.length, 1);
+  } finally { stop(); }
+});
+
+test('failed opening reports only stage and timing, then retries without exposing an error', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const closeFirst of [false, true]) {
     const acquired = Promise.withResolvers<ReturnType<typeof reference>>();
+    const opened = reference('large');
     const failures: any[] = [];
     const changes: any[] = [];
+    let retains = 0;
     const stop = watchRetainedSession({ id: 8, title: 'private words', session: 'dsh:large' }, async () => ({ sessionId: 'large' }), {
-      retainSession: (_target: unknown, { onStage }: any) => { onStage?.('catalog'); return acquired.promise; },
+      retainSession: (_target: unknown, { onStage }: any) => {
+        onStage?.('catalog');
+        return ++retains === 1 ? acquired.promise : Promise.resolve(opened);
+      },
       sessionOpenFailed: (failure: unknown) => failures.push(failure),
     }, (value: unknown) => changes.push(value));
     await flush();
@@ -121,11 +159,15 @@ test('real opening failures report only their stage and timing; a cancelled open
     await flush();
     if (closeFirst) assert.deepEqual(failures, []);
     else {
-      assert.deepEqual(changes, [{ reference: null, failed: true }]);
+      assert.deepEqual(changes, []);
       assert.equal(failures.length, 1);
       assert.deepEqual({ ...failures[0], elapsedMs: 0 }, { stage: 'catalog', issueId: 8, sessionId: 'large', reason: 'open_failed', elapsedMs: 0 });
       assert.ok(failures[0].elapsedMs >= 0);
       assert.doesNotMatch(JSON.stringify(failures), /private|credential|Bearer/);
+      t.mock.timers.tick(1000);
+      await flush();
+      assert.deepEqual(changes, [{ reference: opened, failed: false }]);
+      assert.equal(retains, 2);
     }
     stop();
   }

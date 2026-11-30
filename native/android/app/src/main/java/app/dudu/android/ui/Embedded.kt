@@ -307,7 +307,7 @@ fun EmbeddedScreen(route: Route, state: UiState, model: DuduViewModel) {
                 }
             } else if (shown == null || shown.loading) Box(Modifier.fillMaxSize().background(surface).testTag("embedded-loading"),
                 contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                DeliveryLoadingMark(modifier = Modifier.size(28.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

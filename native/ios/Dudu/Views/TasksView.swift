@@ -100,7 +100,7 @@ struct TaskSummaryRow: View {
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     if isBusy || pendingToggle != nil {
-                        ProgressView().controlSize(.small).tint(DuduStyle.muted)
+                        DuduLoadingRing(size: 16)
                     } else if onToggle == nil, let statusText {
                         Text(statusText)
                             .font(.system(size: roomy ? 13 : 12))
@@ -233,6 +233,7 @@ struct TasksView: View {
             QuickSheetPage(
                 title: L10n.text("任务"), count: model.state == .loaded ? model.items.count : nil,
                 onClose: { dismiss() }, centersTitle: true, active: sheet.task == nil,
+                loading: model.state == .loading,
                 scrollID: Binding(get: { sheet.scrollID }, set: { sheet.scrollID = $0 })
             ) {
             } filters: {
@@ -277,10 +278,13 @@ struct TasksView: View {
     private var content: some View {
         switch model.state {
         case .loading:
-            ProgressView()
-                .tint(DuduStyle.muted)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityIdentifier("tasks.loading")
+            if quickSheet == nil {
+                DuduLoadingRing()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("tasks.loading")
+            } else {
+                Color.clear.frame(height: 82)
+            }
         case .failed:
             VStack(spacing: 14) {
                 Text(L10n.text("任务没能加载"))
