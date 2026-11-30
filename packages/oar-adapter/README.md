@@ -69,6 +69,7 @@ are grouped by implementation area because several features share session module
 | `codex-session.patch` | Native background terminals alongside official child stopping |
 | `process-ownership.patch` | Exit/signal cleanup and idle hook removal |
 | `crash-recovery.patch` | Private Claude process identities and verified orphan recovery before resume |
+| `model-listing-sessions.patch` | Delete Kimi model probes and keep CodeBuddy model probes in memory |
 
 ## Upstream provenance
 

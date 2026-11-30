@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { test } from 'node:test';
+import { delimiter, dirname, join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { codebuddyRuntime, kimiRuntime } from '@dudu/oar-adapter';
 import { createModelCache } from '../host/providers/model-cache.mjs';
 import { createOarProvider } from '../host/providers/oar.mjs';
 
@@ -35,6 +36,57 @@ const ok = (models: any[]) => ({ kind: 'ok', models });
 const fail = () => Promise.reject(new Error('offline'));
 /** A session starts on the harness (the runtime has no session to give: only what comes before it matters). */
 const startSession = (driver: any) => driver.start({ prompt: 'hi', cwd: tmpdir(), permission: 'danger-full-access', signal: new AbortController().signal }).catch(() => {});
+
+async function acpListing(t: TestContext, canDelete = false) {
+  const cwd = await mkdtemp(join(tmpdir(), 'dudu-acp-listing-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const fixture = new URL('./fixtures/oar-listing-acp.cjs', import.meta.url);
+  const command = join(cwd, process.platform === 'win32' ? 'listing.cmd' : 'listing');
+  if (process.platform === 'win32') {
+    await copyFile(fixture, join(cwd, 'agent.cjs'));
+    await writeFile(command, '@"%DUDU_TEST_NODE%" "%~dp0agent.cjs" %*\r\n');
+  } else {
+    await writeFile(command, `#!/usr/bin/env node\n${await readFile(fixture, 'utf8')}`, { mode: 0o700 });
+  }
+  const env = {
+    PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter),
+    DUDU_TEST_NODE: process.execPath,
+    DUDU_TEST_SESSION_DELETE: canDelete ? '1' : '0',
+  };
+  return {
+    installation: { kind: 'available', via: 'executable', command } as const,
+    options: { cwd, env },
+    requests: async () => (await readFile(join(cwd, 'requests.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line)),
+    args: async () => JSON.parse(await readFile(join(cwd, 'args.json'), 'utf8')) as string[],
+  };
+}
+
+test('Kimi deletes the session opened to list models', async t => {
+  const probe = await acpListing(t, true);
+  assert.deepEqual(await kimiRuntime.listModels(probe.installation, probe.options), ok([
+    { id: 'test-model', displayName: 'Test Model', default: true },
+  ]));
+  assert.deepEqual(await probe.requests(), [
+    { method: 'initialize' },
+    { method: 'session/new' },
+    { method: 'session/delete', sessionId: 'model-probe' },
+  ]);
+});
+
+test('Kimi skips model probes when the CLI cannot delete sessions', async t => {
+  const probe = await acpListing(t);
+  const result = await kimiRuntime.listModels(probe.installation, probe.options);
+  assert.equal(result.kind, 'unsupported');
+  assert.deepEqual(await probe.requests(), [{ method: 'initialize' }]);
+});
+
+test('CodeBuddy disables session persistence when listing models', async t => {
+  const probe = await acpListing(t);
+  assert.deepEqual(await codebuddyRuntime.listModels(probe.installation, probe.options), ok([
+    { id: 'test-model', displayName: 'Test Model', default: true },
+  ]));
+  assert.ok((await probe.args()).includes('--no-session-persistence'));
+});
 
 test('a harness that cannot say does not hold the menu, and its late answer is there for the next ask', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });

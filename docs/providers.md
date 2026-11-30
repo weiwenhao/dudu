@@ -456,6 +456,11 @@ Antigravity 没配代理时连不上 Google，列模型要等约 23 秒才失败
 （它的会话库记着工作目录，将来可以按同样的办法清）。Kimi、CodeBuddy 同样没有装、没有验证。
 没做的：没在真实 DSH 里试过；已经留下的 744 个空会话（工作目录是家目录，不在专用文件夹里）插件不会动，清理脚本 `.local/recovered/clean-agy-probe-conversations.mjs` 要所有者说了才跑。
 
+**Kimi 和 CodeBuddy 的模型探测（2026-11-30）**。`packages/oar-adapter/patches/model-listing-sessions.patch` 只改模型列表入口。
+Kimi 在 ACP 初始化时声明支持 `session/delete` 才开探测会话，读完用这个会话的 ID 删除。缺少该能力时用已有模型缓存或默认模型。
+CodeBuddy 给探测进程传 `--no-session-persistence`。在隔离目录用官方 CLI 和本地模型配置验证过，Kimi 2.8.1 读完后重启只列出原来的会话，
+CodeBuddy 2.178.1 取到模型且没有写会话文件，普通会话仍写入历史。
+
 ## harness 进程、后台任务和深度睡眠（2026-11-05，进程常驻 2026-11-23）
 
 一个会话的原生进程从第一轮起一直保留，轮与轮之间不关（2026-11-23 所有者：“在进行中的会话应该是
