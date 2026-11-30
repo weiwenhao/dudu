@@ -117,6 +117,8 @@ struct SettingsItem: Codable, Equatable, Sendable, Identifiable {
     /// Laid out by the app only: the harness whose logo the row wears, and the act of the switch at its right (the 供应商 list: a switch, and the row opens its page).
     var agent: String? = nil
     var toggle: SettingsAct? = nil
+    /// Computed from the provider state by the native layout.
+    var toggleDisabled = false
 
     var id: String { rawID ?? "\(kind):\(title)" }
 

@@ -12,7 +12,7 @@ enum AppInfo {
     static var versionText: String {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "—"
-        guard let build = info?["CFBundleVersion"] as? String, !build.isEmpty else { return "v\(version)" }
-        return "v\(version) (\(build))"
+        guard let build = info?["CFBundleVersion"] as? String, !build.isEmpty else { return version }
+        return "\(version).\(build)"
     }
 }

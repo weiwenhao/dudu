@@ -478,26 +478,29 @@ internal class SettingsLayout(private val words: SettingsWords, private val data
         val kind = target.orEmpty().substringBefore(':')
         val subject = if (target.orEmpty().contains(':')) target.orEmpty().substringAfter(':') else ""
         fun folded(provider: JSONObject) = (provider.flag("folds") || provider.has("defaultEnabled") && !provider.flag("defaultEnabled")) && provider.str("state") == "missing"
-        fun providerRow(provider: JSONObject, toggle: Boolean = true) = link(provider.str("name").orEmpty(), go("providers", "provider:${provider.str("id")}"),
-            "id" to provider.raw("id"), "subtitle" to stateLine(provider), "agent" to provider.raw("id"), "on" to provider.flag("enabled"),
-            "toggle" to if (toggle) act("enable", obj("id" to provider.raw("id"))) else null)
+        fun providerRow(provider: JSONObject, compact: Boolean = false) = link(provider.str("name").orEmpty(), go("providers", "provider:${provider.str("id")}"),
+            "id" to provider.raw("id"), "subtitle" to if (compact) null else stateLine(provider),
+            "agent" to provider.raw("id"), "on" to provider.flag("enabled"), "toggleDisabled" to (provider.str("state") != "ready"),
+            "toggle" to if (compact) null else act("enable", obj("id" to provider.raw("id"))))
         if (kind == "provider") {
             val provider = list.firstOrNull { it.str("id") == subject } ?: return obj("title" to w("供应商"), "sections" to arr(emptyList()))
             val env = provider.optJSONObject("env")?.let { values -> values.keys().asSequence().map { "$it=${values.optString(it)}" }.joinToString("\n") }.orEmpty()
             val state = provider.str("state")
             val reason = if (state == "unsupported" || state == "broken") provider.str("reason")?.takeIf { it.isNotEmpty() } else null
+            val enabled = obj("id" to "enabled", "kind" to "switch", "title" to w("启用"), "on" to provider.flag("enabled"),
+                "toggleDisabled" to (state != "ready"), "act" to act("enable", obj("id" to provider.raw("id"))))
             return obj("title" to provider.str("name"), "saveWhenChanged" to true,
                 "save" to obj("title" to w("保存"), "act" to act("save", obj("id" to provider.raw("id")))),
                 "sections" to arr(listOf(
                     obj("rows" to arr(listOf(row("id" to "about", "title" to provider.str("name"), "subtitle" to stateLine(provider), "detail" to reason, "agent" to provider.raw("id")),
-                        obj("id" to "enabled", "kind" to "switch", "title" to w("启用"), "on" to provider.flag("enabled"), "act" to act("enable", obj("id" to provider.raw("id"))))))),
+                        enabled))),
                     obj("header" to w("可执行文件路径"), "footer" to provider.str("path")?.takeIf { it.isNotEmpty() }, "rows" to arr(listOf(
                         field("path", w("可执行文件路径"), provider.str("configuredPath").orEmpty(), "placeholder" to w("留空则自动查找"), "mono" to true)))),
                     obj("header" to w("环境变量"), "rows" to arr(listOf(
                         field("env", w("环境变量"), env, "placeholder" to "HTTPS_PROXY=http://127.0.0.1:7890", "multiline" to true, "mono" to true)))),
                 )))
         }
-        if (kind == "missing") return obj("title" to w("未找到"), "sections" to arr(listOf(obj("rows" to arr(list.filter(::folded).map { providerRow(it, false) })))))
+        if (kind == "missing") return obj("title" to w("未找到"), "sections" to arr(listOf(obj("rows" to arr(list.filter(::folded).map { providerRow(it, compact = true) })))))
         val shown = list.filter { !folded(it) }
         val missing = list.filter(::folded)
         return obj("title" to w("供应商"), "sections" to arr(listOfNotNull(

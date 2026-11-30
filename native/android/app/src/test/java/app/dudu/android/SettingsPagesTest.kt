@@ -22,6 +22,20 @@ class SettingsPagesTest {
     private fun connector(id: String, state: JSONObject? = null, busy: Boolean? = null) =
         json("id" to id, "name" to id, "state" to state, "busy" to busy)
 
+    @Test fun providerSwitchKeepsTheSavedPreferenceUntilDetectionSucceeds() {
+        fun switchState(state: String, enabled: Boolean): Pair<Boolean, Boolean> {
+            val provider = json("id" to "kimi", "name" to "Kimi", "state" to state, "enabled" to enabled)
+            val values = json("providers/state" to json("providers" to list(provider)))
+            val page = SettingsPages.page("providers", "provider:kimi", values, Plain)
+            val toggle = page.rows("sections").first().rows("rows").single { it.getString("id") == "enabled" }
+            return toggle.getBoolean("on") to toggle.getBoolean("toggleDisabled")
+        }
+        assertEquals(true to true, switchState("missing", true))
+        assertEquals(true to false, switchState("ready", true))
+        assertEquals(false to true, switchState("missing", false))
+        assertEquals(false to false, switchState("ready", false))
+    }
+
     // After Muse's connectors (owner, 2026-11-23): one list; a first connection that goes on keeps its item's place with a spinner, not a row among the connected.
     @Test fun connectorsAreOneListWithTheirWordsAndTheCardTheyOffer() {
         val connectors = list(

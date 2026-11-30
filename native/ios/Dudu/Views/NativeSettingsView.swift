@@ -528,7 +528,7 @@ private struct SettingsPageView: View {
                 ))
                 .labelsHidden()
                 .scaleEffect(0.8)
-                .disabled(model.busy)
+                .disabled(row.toggleDisabled || model.busy)
                 .accessibilityLabel(row.title)
             }
             if row.to != nil && row.notification == nil && row.tone != "link" && row.button?.style == nil {
@@ -634,6 +634,7 @@ private struct SettingsPageView: View {
             ))
             .labelsHidden()
             .scaleEffect(0.8)
+            .disabled(row.toggleDisabled)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)

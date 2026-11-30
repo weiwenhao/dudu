@@ -623,11 +623,12 @@ enum SettingsLayouts {
         let folded: (JSONValue) -> Bool = { provider in
             (provider["folds"]?.boolValue == true || provider["defaultEnabled"]?.boolValue == false) && provider["state"]?.stringValue == "missing"
         }
-        func row(_ provider: JSONValue, toggle: Bool = true) -> SettingsItem {
+        func row(_ provider: JSONValue, compact: Bool = false) -> SettingsItem {
             let id = provider["id"]?.stringValue ?? ""
-            return SettingsItem(rawID: id, kind: "text", title: provider["name"]?.stringValue ?? id, subtitle: stateLine(provider),
+            return SettingsItem(rawID: id, kind: "text", title: provider["name"]?.stringValue ?? id, subtitle: compact ? nil : stateLine(provider),
                                 on: provider["enabled"]?.boolValue == true, to: SettingsLocation(section: "providers", target: "provider:\(id)"),
-                                agent: id, toggle: toggle ? act("enable", ["id": .string(id)]) : nil)
+                                agent: id, toggle: compact ? nil : act("enable", ["id": .string(id)]),
+                                toggleDisabled: provider["state"]?.stringValue != "ready")
         }
         if kind == "provider" {
             guard let provider = list.first(where: { $0["id"]?.stringValue == subject }) else { return SettingsPage(title: L10n.text("供应商"), sections: []) }
@@ -638,7 +639,9 @@ enum SettingsLayouts {
             let reason = state == "unsupported" || state == "broken" ? present(provider["reason"]?.stringValue) : nil
             var about = SettingsItem(rawID: "about", kind: "text", title: name, subtitle: stateLine(provider), detail: reason)
             about.agent = id
-            let enabled = SettingsItem(rawID: "enabled", kind: "switch", title: L10n.text("启用"), on: provider["enabled"]?.boolValue == true, act: act("enable", ["id": .string(id)]))
+            let enabled = SettingsItem(rawID: "enabled", kind: "switch", title: L10n.text("启用"),
+                                       on: provider["enabled"]?.boolValue == true, act: act("enable", ["id": .string(id)]),
+                                       toggleDisabled: state != "ready")
             var page = SettingsPage(title: name, sections: [
                 SettingsSection(rows: [about, enabled]),
                 SettingsSection(header: L10n.text("可执行文件路径"), footer: present(provider["path"]?.stringValue), rows: [
@@ -654,7 +657,7 @@ enum SettingsLayouts {
             return page
         }
         if kind == "missing" {
-            return SettingsPage(title: L10n.text("未找到"), sections: [SettingsSection(rows: list.filter(folded).map { row($0, toggle: false) })])
+            return SettingsPage(title: L10n.text("未找到"), sections: [SettingsSection(rows: list.filter(folded).map { row($0, compact: true) })])
         }
         let shown = list.filter { !folded($0) }
         let on = shown.filter { $0["enabled"]?.boolValue == true }

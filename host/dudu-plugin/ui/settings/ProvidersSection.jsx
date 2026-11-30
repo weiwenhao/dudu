@@ -25,7 +25,7 @@ function StateLine({ provider }) {
  * One harness in the list (owner, 2026-11-24, .local/designs/providers-redesign-2026-11-24): its logo, its name, its state, its switch; the row opens its page. Its path and its
  * environment variables are on that page, not here.
  */
-export function ProviderRow({ provider, busy, onEnabled, onOpen }) {
+export function ProviderRow({ provider, compact, busy, onEnabled, onOpen }) {
   return (
     <li className="flex min-h-[40px] items-center gap-3 border-t border-border/60 py-3 first:border-t-0 cursor-pointer hover:-mx-2 hover:rounded-xl hover:border-transparent hover:bg-accent/60 hover:px-2 [&:hover+li]:border-transparent"
       onClick={onOpen}>
@@ -33,11 +33,13 @@ export function ProviderRow({ provider, busy, onEnabled, onOpen }) {
         <AgentLogo agent={provider.id} className="size-5" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-medium">{provider.name}</div>
-          <div className="text-xs/[18px] text-muted-foreground"><StateLine provider={provider} /></div>
+          {!compact && <div className="text-xs/[18px] text-muted-foreground"><StateLine provider={provider} /></div>}
         </div>
       </button>
-      <div className="ml-auto flex shrink-0 items-center gap-2" onClick={(event) => event.stopPropagation()}>
-        <Switch checked={provider.enabled} disabled={busy} aria-label={`${S.enable}: ${provider.name}`} onCheckedChange={onEnabled} />
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        <span className="flex" onClick={(event) => event.stopPropagation()}>
+          <Switch checked={provider.enabled} disabled={busy || provider.state !== 'ready'} aria-label={`${S.enable}: ${provider.name}`} onCheckedChange={onEnabled} />
+        </span>
         <ChevronRight className="size-4 text-muted-foreground/70" aria-hidden="true" />
       </div>
     </li>
@@ -85,7 +87,7 @@ function ProviderPage({ provider, busy, onBack, onEnabled, onSave }) {
             </div>
           </div>
         </Row>
-        <Row title={S.enable}><Switch checked={provider.enabled} disabled={busy || saving} aria-label={`${S.enable}: ${provider.name}`} onCheckedChange={onEnabled} /></Row>
+        <Row title={S.enable}><Switch checked={provider.enabled} disabled={busy || saving || provider.state !== 'ready'} aria-label={`${S.enable}: ${provider.name}`} onCheckedChange={onEnabled} /></Row>
       </Group>
       <Group title={S.executable}>
         <Row block>
@@ -156,10 +158,10 @@ export function ProvidersSection({ request }) {
   // without opening it. Claude, ChatGPT and Pi keep their row whatever their state, and so does a folded one once it is found.
   const folded = (provider) => (provider.folds || provider.defaultEnabled === false) && provider.state === 'missing';
   const missing = providers.filter(folded);
-  const rows = (list) => (
+  const rows = (list, compact = false) => (
     <ul>
       {list.map((provider) => (
-        <ProviderRow key={provider.id} provider={provider} busy={busy} onOpen={() => { setError(''); setOpenId(provider.id); }}
+        <ProviderRow key={provider.id} provider={provider} compact={compact} busy={busy} onOpen={() => { setError(''); setOpenId(provider.id); }}
           onEnabled={(enabled) => { void run('save', { id: provider.id, enabled }); }} />
       ))}
     </ul>
@@ -181,12 +183,12 @@ export function ProvidersSection({ request }) {
               className="-mx-1 flex h-6 items-center gap-1 rounded-md px-1 outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
             >
               {S.providerStates.missing}<span className="tabular-nums">{missing.length}</span>
-              <span className="mx-1 flex items-center gap-1.5">{missing.map((provider) => <AgentLogo key={provider.id} agent={provider.id} className="size-3.5 opacity-60" />)}</span>
+              {!showMissing && <span className="mx-1 flex items-center gap-1.5">{missing.map((provider) => <AgentLogo key={provider.id} agent={provider.id} className="size-3.5 opacity-60" />)}</span>}
               <ChevronDown className={cn('size-3.5 transition-transform', showMissing && 'rotate-180')} aria-hidden="true" />
             </button>
           )}
         >
-          {showMissing && rows(missing)}
+          {showMissing && rows(missing, true)}
         </Group>
       )}
     </Page>

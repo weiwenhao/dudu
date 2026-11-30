@@ -118,7 +118,6 @@ jobs:
           DUDU_KEYSTORE_PASSWORD: ${{ secrets.DUDU_KEYSTORE_PASSWORD }}
           DUDU_KEY_ALIAS: ${{ secrets.DUDU_KEY_ALIAS }}
           DUDU_KEY_PASSWORD: ${{ secrets.DUDU_KEY_PASSWORD }}
-          DUDU_VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew assembleRelease --console=plain
 
       - name: Check the signature

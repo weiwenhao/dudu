@@ -329,7 +329,7 @@ fun SettingsScreen(route: Route, model: DuduViewModel) {
                             "environment" -> EnvironmentRows(environmentRows, values, enabled) { index ->
                                 environmentRows = environmentRows - index; values.remove("envName$index"); values.remove("envValue$index")
                             }
-                            "switch" -> SettingsSwitchRow(title, switches[swipeKey] ?: row.optBoolean("on"), enabled, "settings-row-$swipeKey") { next ->
+                            "switch" -> SettingsSwitchRow(title, switches[swipeKey] ?: row.optBoolean("on"), enabled && !row.optBoolean("toggleDisabled"), "settings-row-$swipeKey") { next ->
                                 switches[swipeKey] = next
                                 act?.let { perform(it, next.toString()) }
                             }
@@ -497,7 +497,7 @@ fun PreferencesScreen(state: UiState, model: DuduViewModel) {
                 // The release version and the build number, without the app's name (owner, 2026-11-21).
                 @Suppress("DEPRECATION")
                 val build = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-                Text("v${info.versionName} ($build)", Modifier.fillMaxWidth(),
+                Text("${info.versionName}.$build", Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center, fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

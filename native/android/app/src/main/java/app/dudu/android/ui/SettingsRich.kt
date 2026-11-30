@@ -250,7 +250,9 @@ internal fun SettingsRowLabel(row: JSONObject, enabled: Boolean, bell: (@Composa
                 Modifier.heightIn(min = 44.dp).clickable(enabled = enabled, role = Role.Button, onClick = capsule).padding(start = 8.dp).wrapContentHeight(),
                 fontSize = 16.sp, fontWeight = FontWeight.Medium, color = DuduStyle.blue)
             else if (button != null && capsule != null) RowCapsule(button.optString("title"), button.optString("role") == "destructive", enabled, capsule)
-            toggle?.let { (on, set) -> Switch(checked = on, onCheckedChange = set, enabled = enabled, modifier = Modifier.scale(0.8f)) }
+            toggle?.let { (on, set) ->
+                Switch(checked = on, onCheckedChange = set, enabled = enabled && !row.optBoolean("toggleDisabled"), modifier = Modifier.scale(0.8f))
+            }
             if (row.has("to") && bell == null && tone != "link" && style == null) SettingsRowChevron()
         }
         if (bell != null) {
