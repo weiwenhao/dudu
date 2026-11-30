@@ -1,6 +1,6 @@
 # 发布前手动 E2E
 
-每次发布前，在同一个候选提交上验收 DSH Web 和 iOS 模拟器。先核对插件包及 App 版本、build 和来源提交，再走基础流程及本版改动对应的回归。若修复改变了被验收的代码，用新的候选构建重走受影响的用例。发版前记录失败和阻塞项，由发布负责人处理。
+每次发布前，在同一个候选提交上验收 DSH Web、iOS 模拟器和安卓模拟器。先核对插件包及 App 版本、build 和来源提交，再走基础流程及本版改动对应的回归。若修复改变了被验收的代码，用新的候选构建重走受影响的用例。发版前记录失败和阻塞项，由发布负责人处理。
 
 ## DSH Web
 
@@ -54,8 +54,20 @@ run_simulator_flow image -dudu-review-chat-image
 )
 ```
 
+## 安卓模拟器
+
+1. 在候选提交上手动运行 GitHub Actions 的 `release` 工作流。安卓任务在独立模拟器上安装并测试签名 APK，使用隔离的服务和测试配置。核对工作流提交、APK 版本及 build，记录检查结果和运行链接。
+2. 基础检查从底栏「设置」进入「记忆」，确认 `settings.data` 返回的测试记忆正文和日期都实际显示。Compose 用例 `nativeMemorySettingsShowsComputerData` 按应用的真实入口操作，走应用的原生配置页和文案格式化。测试失败或未执行时，发布任务退出，GitHub Release 和 npm 都等待安卓任务通过。
+3. 本版涉及设置时，在同一候选包上验证受影响的配置页和保存操作。需要真实 DSH 时，使用已经配对的测试环境。配对码由机主在 DSH 生成。
+
+需要在本机定位时，可在专用测试模拟器上运行下面的单个用例。测试会重置模拟器内的嘟嘟数据。
+
+```sh
+DUDU_ANDROID_TEST_CASES=nativeMemorySettingsShowsComputerData npm run android:e2e
+```
+
 ## 验收记录
 
-在发布分支的 `docs/manual-e2e/<version>.md` 记录候选提交、日期、插件与 DSH 版本、iOS 版本及 build。逐项记下操作、预期、实测、证据和结果（通过、失败或待补验）。注明用了哪些测试替身，以及定向自动检查、全量套件和 CI 的实际状态。截图和日志可放在 `.local/manual-e2e/<version>-<commit>/`，提交到仓库的记录只包含脱敏后的内容。
+在发布分支的 `docs/manual-e2e/<version>.md` 记录候选提交、日期、插件与 DSH 版本、iOS 和安卓的版本及 build。逐项记下操作、预期、实测、证据和结果（通过、失败或待补验）。注明用了哪些测试替身，以及定向自动检查、全量套件和 CI 的实际状态。截图和日志可放在 `.local/manual-e2e/<version>-<commit>/`，提交到仓库的记录只包含脱敏后的内容。
 
 [0.3.0 验收记录](manual-e2e/0.3.0.md)

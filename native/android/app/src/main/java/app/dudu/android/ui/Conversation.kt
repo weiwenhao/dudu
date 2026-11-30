@@ -64,11 +64,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.text.font.FontWeight
 import kotlin.math.roundToInt
 import androidx.compose.foundation.text.KeyboardOptions
@@ -129,8 +125,6 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
     // After 回复: the draft it wrote and the issue's title, drawn in grey after the `@ID ` until the draft changes.
     var replyGhost by remember { mutableStateOf<Pair<String, String>?>(null) }
     var fieldLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    // Where the box starts in the bottom controls: the fade behind them is solid from there down.
-    var composerTop by remember { mutableFloatStateOf(0f) }
     var quickSheet by remember { mutableStateOf<String?>(null) }
     var questionSheetId by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboard.current
@@ -524,6 +518,7 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
             CenterAlignedTopAppBar(
                 title = { Text(state.conversationTitle ?: "", maxLines = 1, fontSize = 17.sp,
                     overflow = TextOverflow.Ellipsis, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
+                expandedHeight = 48.dp,
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = {
                     IconButton(onClick = model::leaveConversation, modifier = Modifier.testTag("conversation-back")) {
@@ -545,12 +540,7 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
             )
         },
         bottomBar = {
-            // The history goes on under the controls, as on the iPhone; it fades out towards the box instead of stopping at a white band (owner, 2026-11-22: 「一个大白条全部挡住了…好吵」).
-            val page = MaterialTheme.colorScheme.background
-            Column(Modifier.fillMaxWidth().drawBehind {
-                val solid = (composerTop + 8.dp.toPx()).coerceIn(1f, size.height)
-                drawRect(Brush.verticalGradient(0f to page.copy(alpha = 0f), solid / size.height to page, 1f to page))
-            }.navigationBarsPadding().padding(horizontal = 24.dp).padding(top = 8.dp, bottom = 12.dp)) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp).padding(vertical = composerVerticalPadding)) {
                 if (session != null) {
                     // Over the box in the iPhone's order (`bottomChrome`): DSH's task list, the goal, the waiting messages.
                     if (session.raw.rows("todos").isNotEmpty()) TaskPanel(session.raw.rows("todos"))
@@ -592,9 +582,8 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
                             }
                         }
                     }
-                    Surface(Modifier.fillMaxWidth().alpha(if (capture.active) 0f else 1f).onGloballyPositioned { composerTop = it.positionInParent().y },
-                        shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp,
+                    Surface(Modifier.fillMaxWidth().alpha(if (capture.active) 0f else 1f),
+                        shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(.75.dp, MaterialTheme.colorScheme.outlineVariant)) {
                         Column {
                             if (state.attachments.isNotEmpty()) Box(Modifier.padding(12.dp)) { StagedAttachments(state, model) }
@@ -620,14 +609,14 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
                                         capture.begin(target, locale.toLanguageTag())
                                         capture.active
                                     }
-                                } else Row(Modifier.fillMaxWidth().padding(start = 1.dp), verticalAlignment = Alignment.Top) {
+                                } else Row(Modifier.fillMaxWidth().padding(start = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                                     val muted = MaterialTheme.colorScheme.onSurfaceVariant
                                     // The iPhone's placeholder: a goal's, plan mode's (描述你的任务以生成计划), or 发消息.
                                     val placeholder = if (goalIntent) w("输入目标，智能体将持续执行")
                                         else if (session?.raw?.optBoolean("planMode") == true) w("描述你的任务以生成计划") else stringResource(R.string.message)
                                     if (goalIntent) {
                                         val tokenLabel = w("目标指令，点按取消")
-                                        Text(goalToken, Modifier.padding(top = 12.dp, end = 6.dp)
+                                        Text(goalToken, Modifier.align(Alignment.Top).padding(top = 12.dp, end = 6.dp)
                                             .clickable(interactionSource = null, indication = null, role = Role.Button) { goalIntent = false }
                                             .semantics { contentDescription = tokenLabel }.testTag("composer-goal-token"), style = tokenStyle)
                                     }
@@ -702,16 +691,20 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
             }
         },
     ) { insets ->
-        // Only the top bar takes room away: the bottom controls float over the end of the history, which leaves their height empty after its last row.
+        // Keep the list behind the floating composer. Reserve its height at the end so the latest item can clear it.
         val underBar = insets.calculateBottomPadding()
+        val historyBackdrop = if (state.readOnly || capture.active) Modifier else Modifier.composerBottomBlur(
+            MaterialTheme.colorScheme.background, WindowInsets.navigationBars.exclude(WindowInsets.ime),
+        )
         Box(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding())) {
             if (session == null) Box(Modifier.align(Alignment.Center).padding(bottom = underBar)) { DeliveryLoadingMark(22) }
             // Nothing in the conversation yet: the iPhone's `ConversationEmptyState` once it has been read from the computer, its wait until then.
             else if (!hasContent && prompts == 0) Box(Modifier.align(Alignment.Center).padding(bottom = underBar)) {
                 if (state.connected && !session.cached) ConversationEmptyState() else DeliveryLoadingMark(22)
             }
-            else LazyColumn(Modifier.fillMaxSize().testTag("message-list"), state = list,
-                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp + underBar),
+            else LazyColumn(Modifier.fillMaxSize().then(historyBackdrop).testTag("message-list"), state = list,
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp,
+                    bottom = underBar + if (state.readOnly) 16.dp else 4.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 if (controlsRow == 1) item(key = "history.controls", contentType = "controls") {
                     HistoryFailure(state.pageFailure.orEmpty(), retry = model::older)
@@ -768,7 +761,7 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
                     strokeWidth = 2.dp, color = chatTertiary())
             }
             // The iPhone's button: a 44 dp circle in the middle over the composer, for a reader who has left the end. It fades in 200 ms
-            // and lands on the very end of the history; the surface is the composer's own (colour, edge, shadow).
+            // and lands on the very end of the history.
             val showsLatest = awayFromEnd && !following
             val latest by animateFloatAsState(if (showsLatest) 1f else 0f, tween(200), label = "latest")
             if (latest > 0f) Surface(onClick = {

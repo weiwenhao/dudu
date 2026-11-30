@@ -3,6 +3,11 @@
 package app.dudu.android.ui
 
 import android.animation.ValueAnimator
+import android.graphics.BlendMode
+import android.graphics.LinearGradient
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -22,6 +27,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -29,8 +35,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -41,6 +50,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -51,6 +62,47 @@ import app.dudu.android.data.ToastKind
 import org.json.JSONObject
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
+
+internal val composerVerticalPadding = 8.dp
+
+internal fun Modifier.composerBottomBlur(background: Color, navigationBars: WindowInsets): Modifier {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+    return drawWithCache {
+        val width = size.width.roundToInt()
+        val height = size.height.roundToInt()
+        val fadeHeight = (18.dp + composerVerticalPadding).roundToPx()
+        val stripHeight = minOf(height, fadeHeight + navigationBars.getBottom(this))
+        if (width == 0 || stripHeight == 0) return@drawWithCache onDrawWithContent { drawContent() }
+
+        // Sample a little above the fade so the blur has pixels to draw from at the transition.
+        val radius = 8.dp.toPx()
+        val sampleHeight = minOf(height, stripHeight + (3 * radius).roundToInt())
+        val sampleTop = height - sampleHeight
+        val fadeStart = (sampleHeight - stripHeight).toFloat()
+        val fade = LinearGradient(0f, fadeStart, 0f, fadeStart + fadeHeight,
+            android.graphics.Color.TRANSPARENT, android.graphics.Color.BLACK, Shader.TileMode.CLAMP)
+        val history = obtainGraphicsLayer()
+        val blurred = obtainGraphicsLayer().apply {
+            topLeft = IntOffset(0, sampleTop)
+            clip = true
+            renderEffect = RenderEffect.createBlendModeEffect(
+                RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP),
+                RenderEffect.createShaderEffect(fade),
+                BlendMode.DST_IN,
+            ).asComposeRenderEffect()
+        }
+        onDrawWithContent {
+            history.record { this@onDrawWithContent.drawContent() }
+            drawLayer(history)
+            blurred.record(size = IntSize(width, sampleHeight)) {
+                drawRect(background)
+                translate(top = -sampleTop.toFloat()) { drawLayer(history) }
+            }
+            drawLayer(blurred)
+        }
+    }
+}
 
 /**
  * The iPhone's `ComposerLayout` (`ComposerTextView.swift`): +, the text and the trailing buttons in one 44 dp row; when the text would run past one line beside them, or something is attached (not
@@ -80,7 +132,7 @@ internal fun ComposerRow(hasAttachments: Boolean, voice: Boolean, wraps: (Int) -
         val height = if (expanded) field.height + action + actionInset else maxOf(action, field.height)
         layout(width, height) {
             val inset = if (expanded) actionInset else 0
-            val actionY = if (expanded) height - action - inset else 0
+            val actionY = if (expanded) height - action - inset else (height - action) / 2
             plus.place(inset, actionY)
             field.place(if (expanded) textInset else action, 0)
             trailing.place(width - trailing.width - inset, actionY)

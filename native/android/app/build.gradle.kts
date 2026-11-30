@@ -42,6 +42,8 @@ android {
     }
     buildFeatures { compose = true }
     bundle { language { enableSplit = false } }
+    // Release CI exercises the same signed APK that it uploads.
+    testBuildType = providers.gradleProperty("duduTestBuildType").getOrElse("debug")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

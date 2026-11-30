@@ -245,8 +245,17 @@ class HomeFlowTest {
         screenshot("task-history")
     }
 
+    @Test fun nativeMemorySettingsShowsComputerData() {
+        openNativeSettings("memory")
+        awaitText("Fixture memory from the computer")
+        compose.onNodeWithText("Fixture memory from the computer").assertIsDisplayed()
+        compose.onNodeWithText("2026-11-09", substring = true).assertIsDisplayed()
+        assertTrue(requests("settings.data") > 0)
+        assertEquals(0, requests("settings.page"))
+    }
+
     @Test fun collectorCreatesLinkedIssueAndSettingsFailureRetainsEdits() {
-        openDrawer("nav-collector")
+        compose.onNodeWithTag("home-tab-inbox").performClick()
         awaitTag("record-1")
         compose.onNodeWithTag("record-1").performClick()
         awaitText("Collected source content.")
@@ -259,11 +268,7 @@ class HomeFlowTest {
             (0 until rows.length()).map(rows::getJSONObject).single { it.getString("title") == "Fixture collected record" }
         }
         assertEquals("connector", made.getString("source"))
-        compose.onNodeWithTag("page-back").performClick()
-        compose.onNodeWithTag("page-back").performClick()
-        openDrawer("nav-settings")
-        awaitText("规则")
-        compose.onNodeWithText("规则").performClick()
+        openNativeSettings("rules")
         awaitText("ASSIGN.md")
         compose.onNodeWithText("ASSIGN.md").performClick()
         awaitEnabled("settings-text")
@@ -333,6 +338,13 @@ class HomeFlowTest {
         compose.onNodeWithTag("page-back").performClick()
         awaitTag("open-drawer")
         compose.waitUntil(5000) { control("/fixture/state").getJSONArray("pageReads").toString().contains("web.close") }
+    }
+
+    private fun openNativeSettings(section: String) {
+        awaitTag("home-tab-settings")
+        compose.onNodeWithTag("home-tab-settings").performClick()
+        awaitTag("settings-$section")
+        compose.onNodeWithTag("settings-$section").performScrollTo().performClick()
     }
 
     private fun openDrawer(tag: String) {

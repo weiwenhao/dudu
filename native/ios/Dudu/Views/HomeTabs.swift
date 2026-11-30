@@ -1,9 +1,7 @@
 import SwiftUI
 
 /// The system owns the tab items, badges, glass selection and press/drag interaction.
-/// A chosen tab shows its own drawing inverted, not another one (owner, 2026-11-21, `.local/designs/tab-selected-2026-11-21/` look E): the closed shape black, the lines inside it white
-/// (`scripts/render-tab-icons.mjs` writes `Home-{Inbox,Tasks,Settings}Selected`); the board keeps its coloured dial.
-/// Each destination keeps its existing content and neutral control tint.
+/// The inbox and settings glyphs share their two states with Android (`scripts/render-tab-icons.mjs`).
 struct HomeTabs<Board: View, Inbox: View, Tasks: View, Settings: View>: View {
     @Binding var selection: HomeTab
     let boardUnread: Int
@@ -27,7 +25,7 @@ struct HomeTabs<Board: View, Inbox: View, Tasks: View, Settings: View>: View {
             Tab(value: HomeTab.inbox) {
                 page(inbox())
             } label: {
-                tabLabel(.inbox, outline: .inbox, filled: Image("Home-InboxSelected"), renderingMode: .original)
+                tabLabel(.inbox, outline: "Home-InboxOutline", filled: "Home-InboxSelected")
             }
             .badge(inboxUnread)
 
@@ -40,7 +38,7 @@ struct HomeTabs<Board: View, Inbox: View, Tasks: View, Settings: View>: View {
             Tab(value: HomeTab.settings) {
                 page(settings())
             } label: {
-                tabLabel(.settings, outline: .settings, filled: Image("Home-SettingsSelected"), renderingMode: .original)
+                tabLabel(.settings, outline: "Home-SettingsOutline", filled: "Home-SettingsSelected")
             }
         }
         .tabViewStyle(.tabBarOnly)
@@ -53,6 +51,12 @@ struct HomeTabs<Board: View, Inbox: View, Tasks: View, Settings: View>: View {
             return DuduLabel(tab.title, image: filled, renderingMode: renderingMode)
         }
         return DuduLabel(tab.title, icon: outline)
+    }
+
+    private func tabLabel(_ tab: HomeTab, outline: String, filled: String) -> DuduLabel {
+        let selected = selection == tab
+        return DuduLabel(tab.title, image: Image(selected ? filled : outline),
+                         renderingMode: selected ? .original : .template)
     }
 
     @ViewBuilder

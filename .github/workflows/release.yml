@@ -1,9 +1,9 @@
 name: release
 
 # The release bot (owner, 2026-11-19). Push a tag `v<version>`, where <version> is the one in host/dudu-plugin/package.json
-# (v0.1.0, say), on a commit that is on main. It then packages the plugin, builds a signed Android APK, makes the GitHub release
-# with both, and publishes the plugin to npm.
-# Started by hand from the Actions tab, it builds the same files and keeps them as artifacts of the run, and publishes nothing.
+# (v0.1.0, say), on a commit that is on main. It packages the plugin and checks the signed Android APK on an emulator before
+# making the GitHub release and publishing the plugin to npm.
+# Started by hand from the Actions tab, it builds and checks the same files and keeps them as artifacts of the run.
 on:
   push:
     tags: ['v*']
@@ -84,6 +84,8 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      ANDROID_SERIAL: emulator-5554
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,6 +101,32 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies for the Android fixture
+        run: npm ci
+
+      - name: Start the Android test emulator
+        run: |
+          sudo chown "$(id -u)" /dev/kvm
+          image='system-images;android-36;google_apis;x86_64'
+          sdkmanager emulator "$image"
+          avdmanager create avd --name dudu-release --package "$image" --device pixel_6 <<< no
+          "$ANDROID_HOME/emulator/emulator" -avd dudu-release -port 5554 -no-window -no-audio \
+            -no-snapshot -no-boot-anim -gpu swiftshader > "$RUNNER_TEMP/dudu-emulator.log" 2>&1 &
+          if ! timeout 240s bash -c '
+            adb wait-for-device
+            until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done
+          '; then
+            tail -100 "$RUNNER_TEMP/dudu-emulator.log"
+            exit 1
+          fi
+          adb shell wm dismiss-keyguard
+
       # The key is a secret of the repository (DUDU_KEYSTORE_BASE64 and the three next to it). A build that cannot be signed stops here:
       # an unsigned APK cannot be installed, and one signed with another key could never update the first.
       - name: Restore the signing key
@@ -112,13 +140,13 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/dudu-release.jks"
           echo "DUDU_KEYSTORE_FILE=$RUNNER_TEMP/dudu-release.jks" >> "$GITHUB_ENV"
 
-      - name: Build the release APK
-        working-directory: native/android
+      - name: Build the signed APK and check native settings
         env:
           DUDU_KEYSTORE_PASSWORD: ${{ secrets.DUDU_KEYSTORE_PASSWORD }}
           DUDU_KEY_ALIAS: ${{ secrets.DUDU_KEY_ALIAS }}
           DUDU_KEY_PASSWORD: ${{ secrets.DUDU_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --console=plain
+          DUDU_ANDROID_TEST_CASES: nativeMemorySettingsShowsComputerData
+        run: npm run android:e2e -- --release
 
       - name: Check the signature
         run: |
@@ -135,6 +163,18 @@ jobs:
           name: android
           path: out/*.apk
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Keep Android failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-check-failure
+          path: |
+            ${{ runner.temp }}/dudu-emulator.log
+            .local/qa/android/*/gradle.log
+            native/android/app/build/outputs/androidTest-results/connected/release/
+          include-hidden-files: true
           retention-days: 14
 
   release:
@@ -187,7 +227,7 @@ jobs:
 
   npm:
     if: github.ref_type == 'tag'
-    needs: plugin
+    needs: [plugin, android]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # No token: npm trusts this workflow (trusted publishing, set on the package's page at npmjs.com), and records where the package was built.

@@ -65,6 +65,10 @@ export async function startAndroidFixture({ port = 0, reviewResponses = {} } = {
     settings = createNativeSettings({ call: async (action, body) => {
       let answer;
       if (action === 'rules/get') answer = { outcome: 'success', rules, projectFolder: PROJECT.path };
+      else if (action === 'memory/records') answer = { outcome: 'success', records: [
+        { id: 1, text: 'Fixture memory from the computer', since: '2026-11-09', status: 'active' },
+      ] };
+      else if (action === 'memory/reviews') answer = { outcome: 'success', reviews: [] };
       else if (action === 'rules/update') {
         if (rejectSettings) { rejectSettings = false; answer = { outcome: 'error' }; }
         else if (rules[body.name] !== body.previous) answer = { outcome: 'error' };

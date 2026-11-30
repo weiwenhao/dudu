@@ -22,8 +22,10 @@ struct NewIssueSheet: View {
     @State private var photoLoadGeneration = 0
     @State private var photosSkipped = false
     @State private var formHeight: CGFloat = 0
-    @State private var formTopInset: CGFloat = 0
+    @State private var formTopInset: CGFloat?
     @State private var detent: PresentationDetent = .height(360)
+    @State private var hasAppeared = false
+    @State private var didFocusTitle = false
     @FocusState private var titleFocused: Bool
 
     let record: Int?
@@ -43,7 +45,7 @@ struct NewIssueSheet: View {
     private var formDetent: PresentationDetent {
         let homeInset = DuduLayout.windowSafeAreaBottom
         let measuredHeight = formHeight > 0
-            ? formHeight + formTopInset
+            ? formHeight + (formTopInset ?? 0)
             : 360
         // A height detent already includes the bottom safe area outside its content height.
         let maximumHeight = max(0, DuduLayout.screenHeight * 0.9 - homeInset)
@@ -56,6 +58,9 @@ struct NewIssueSheet: View {
     }
     private var status: IssueWorkflowStatus? { options?.statuses.first { $0.id == draft.status } }
     private var selectedLabels: [IssueLabel] { (options?.labels ?? []).filter { draft.labels.contains($0.id) } }
+    private var readyToFocusTitle: Bool {
+        hasAppeared && path.isEmpty && formHeight > 0 && formTopInset != nil && detent == formDetent
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -125,7 +130,9 @@ struct NewIssueSheet: View {
             .onGeometryChange(for: CGFloat.self) { geometry in
                 geometry.safeAreaInsets.top
             } action: { inset in
-                if path.isEmpty, abs(formTopInset - inset) > 0.5 { formTopInset = inset }
+                if path.isEmpty, formTopInset == nil || abs((formTopInset ?? 0) - inset) > 0.5 {
+                    formTopInset = inset
+                }
             }
             .navigationTitle(L10n.text("新建事项"))
             .navigationBarTitleDisplayMode(.inline)
@@ -157,7 +164,12 @@ struct NewIssueSheet: View {
             }
         }
         .background {
-            SheetOutsideTapDismiss(isEnabled: !isCreating) { dismiss() }
+            SheetOutsideTapDismiss(
+                isEnabled: !isCreating,
+                onAppear: { hasAppeared = true },
+                updatesDetentsForKeyboard: true,
+                onDismiss: { dismiss() }
+            )
         }
         // Follow the fitted detent as the form grows, then scroll within the capped height.
         .presentationDetents(path.isEmpty ? [formDetent] : [.large], selection: $detent)
@@ -165,11 +177,14 @@ struct NewIssueSheet: View {
         .onChange(of: path.isEmpty) { _, empty in detent = empty ? formDetent : .large }
         .presentationCornerRadius(32)
         .interactiveDismissDisabled(isCreating)
-        .task {
-            titleFocused = true
+        .task(id: readyToFocusTitle) {
+            guard readyToFocusTitle, !didFocusTitle else { return }
+            // The presentation and measured detent are in place before the keyboard changes either.
+            didFocusTitle = true
             #if DEBUG && targetEnvironment(simulator)
             await reviewPhotos()
             #endif
+            titleFocused = true
         }
         .task(id: "\(store.connectionRevision)/\(store.status)") { await loadOptions() }
         .onChange(of: store.activeComputer?.id) { _, id in

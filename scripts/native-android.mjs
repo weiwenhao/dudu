@@ -8,8 +8,9 @@ import { startAndroidFixture } from '../native/android/test/fixture.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = new Set(process.argv.slice(2));
 for (const value of args) {
-  if (!['--e2e', '--install', '--unit'].includes(value)) throw new Error(`Unknown argument: ${value}`);
+  if (!['--e2e', '--install', '--unit', '--release'].includes(value)) throw new Error(`Unknown argument: ${value}`);
 }
+if (args.has('--release') && !args.has('--e2e')) throw new Error('--release requires --e2e.');
 const sdk = process.env.ANDROID_HOME || path.join(homedir(), 'Library/Android/sdk');
 const java = process.env.JAVA_HOME || '/Applications/Android Studio.app/Contents/jbr/Contents/Home';
 if (!existsSync(path.join(java, 'bin/java'))) throw new Error('Set JAVA_HOME to JDK 21.');
@@ -50,15 +51,19 @@ try {
     result.emulator = serial;
   }
   if (args.has('--e2e')) {
-    fixture = await startAndroidFixture();
-    const origin = `http://10.0.2.2:${fixture.port}`;
     const selectedCases = process.env.DUDU_ANDROID_TEST_CASES?.split(',').map(value => value.trim()) ?? [];
     if (selectedCases.some(value => !/^[A-Za-z][A-Za-z0-9_]*$/.test(value))) {
       throw new Error('DUDU_ANDROID_TEST_CASES must contain comma-separated HomeFlowTest method names.');
     }
+    const release = args.has('--release');
+    if (release && !selectedCases.length) throw new Error('Set DUDU_ANDROID_TEST_CASES for release APK checks.');
+    const buildType = release ? 'release' : 'debug';
+    fixture = await startAndroidFixture();
+    const origin = `http://10.0.2.2:${fixture.port}`;
     adbRun('shell', 'rm', '-rf', '/sdcard/Download/dudu-android-review');
     try {
-      await gradle([':app:connectedDebugAndroidTest'], [
+      await gradle([release ? ':app:connectedReleaseAndroidTest' : ':app:connectedDebugAndroidTest'], [
+        `-PduduTestBuildType=${buildType}`,
         `-Pandroid.testInstrumentationRunnerArguments.fixtureOrigin=${origin}`,
         '-Pandroid.testInstrumentationRunnerArguments.language=zh-CN',
         ...(selectedCases.length ? [`-Pandroid.testInstrumentationRunnerArguments.class=${selectedCases
@@ -68,14 +73,26 @@ try {
       try { adbRun('pull', '/sdcard/Download/dudu-android-review', path.join(runFolder, 'screenshots')); }
       catch { /* An early runner failure may produce no screenshots. */ }
     }
-    const reports = path.join(root, 'native/android/app/build/outputs/androidTest-results/connected/debug');
-    function cases(folder) {
+    const reports = path.join(root, 'native/android/app/build/outputs/androidTest-results/connected', buildType);
+    function passedCases(folder) {
       if (!existsSync(folder)) return 0;
-      return readdirSync(folder, { withFileTypes: true }).reduce((sum, entry) => sum + (entry.isDirectory()
-        ? cases(path.join(folder, entry.name)) : entry.name.endsWith('.xml')
-          ? [...readFileSync(path.join(folder, entry.name), 'utf8').matchAll(/<testcase\b/g)].length : 0), 0);
+      let passed = 0;
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        const report = path.join(folder, entry.name);
+        if (entry.isDirectory()) passed += passedCases(report);
+        else if (entry.name.endsWith('.xml')) {
+          const xml = readFileSync(report, 'utf8');
+          const results = [...xml.matchAll(/<testcase\b[^>]*\/>|<testcase\b[^>]*>[\s\S]*?<\/testcase>/g)];
+          passed += results.filter(([test]) => !/<(?:skipped|failure|error)\b/.test(test)).length;
+        }
+      }
+      return passed;
     }
-    result.tests = { instrumented: cases(reports), service: 'real native HTTP/SQLite with isolated session fixtures' };
+    const instrumented = passedCases(reports);
+    if (!instrumented || (selectedCases.length && instrumented !== selectedCases.length)) {
+      throw new Error(`Unexpected Android test count: passed ${instrumented}, selected ${selectedCases.length || 'all'}.`);
+    }
+    result.tests = { instrumented, buildType, service: 'real native HTTP/SQLite with isolated session fixtures' };
     if (selectedCases.length) result.tests.cases = selectedCases;
   } else if (args.has('--unit')) {
     await gradle([':app:testDebugUnitTest']);

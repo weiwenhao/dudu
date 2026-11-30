@@ -42,14 +42,14 @@ internal fun homeTitle(tab: HomeTab): String = when (tab) {
 
 /**
  * The flat bar of the four roots (owner, 2026-11-21: the iPhone's floating capsule does not suit Android; picked B of `.local/designs/android-bottom-menu-2026-11-21/`):
- * full width, white, a hairline above, 56dp of icons (24dp) over words (11sp) and the system navigation inset below it. The chosen root has the iPhone's look and no
- * indicator: its glyph filled and black (the board's coloured), its word darker and medium; the others are the grey outline glyphs.
+ * Full width, with a hairline above, 24dp glyphs over 11sp labels in 56dp of height and the system navigation inset below.
+ * Light mode uses the same foreground for both states. The selected glyph is filled (coloured for the board), and its label is medium weight.
  */
 @Composable
 internal fun HomeTabBar(selection: HomeTab, unread: Int, inboxUnread: Int, select: (HomeTab) -> Unit) {
     val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
-    val idle = if (dark) colors.onSurfaceVariant else DuduStyle.scopeInk
+    val idle = if (dark) colors.onSurfaceVariant else colors.onSurface
     Surface(Modifier.fillMaxWidth(), color = colors.surface) {
         Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(thickness = 1.dp, color = if (dark) colors.outlineVariant else Color(0xFFE3E4E8))
@@ -61,9 +61,9 @@ internal fun HomeTabBar(selection: HomeTab, unread: Int, inboxUnread: Int, selec
                         val count = when (tab) { HomeTab.Board -> unread; HomeTab.Inbox -> inboxUnread; else -> 0 }
                         val glyph = when (tab) {
                             HomeTab.Board -> if (chosen) R.drawable.home_board_selected else DuduGlyphs.issueStatus
-                            HomeTab.Inbox -> if (chosen) R.drawable.home_inbox_selected else DuduGlyphs.inbox
+                            HomeTab.Inbox -> if (chosen) R.drawable.home_inbox_selected else R.drawable.home_inbox_outline
                             HomeTab.Tasks -> if (chosen) R.drawable.home_tasks_selected else DuduGlyphs.schedule
-                            HomeTab.Settings -> if (chosen) R.drawable.home_settings_selected else DuduGlyphs.settings
+                            HomeTab.Settings -> if (chosen) R.drawable.home_settings_selected else R.drawable.home_settings_outline
                         }
                         Column(Modifier.weight(1f).fillMaxHeight()
                             .testTag("home-tab-${tab.name.lowercase()}")

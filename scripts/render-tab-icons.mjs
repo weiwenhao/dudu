@@ -1,62 +1,86 @@
-// The selected look of the inbox, tasks and settings tabs (owner, 2026-11-21: of `.local/designs/tab-selected-2026-11-21/` he took E, 反色, and kept the board's coloured dial as it is).
-// It is the unselected outline drawing inverted, not another drawing: the closed shape (the tray, the clock face, the cog) filled black with its outline merged into the fill (line 2, as the
-// unselected glyph), and the lines that were inside it (the tray's notch, the clock's hands, the cog's inner circle) white and a little heavier (2.4) so that they still read at 25pt.
-//
-//   iPhone  `Home-{Inbox,Tasks,Settings}Selected.imageset`: two colours (black #17181B and white), original rendering, 24pt at @2x and @3x like `Image(lucide:)`. The app is light only.
-//   Android `drawable-nodpi/home_{inbox,tasks,settings}_selected.png`: one colour, the lines cut out of the shape (transparent), tinted `onSurface` like the other glyphs, so that the lines show
-//           the bar behind them in light and dark.
-//
-// `node scripts/render-tab-icons.mjs` (needs `rsvg-convert` and `lucide-react`). The geometry is Lucide's, as `DuduGlyph.inbox / schedule / settings` draw it.
+// Option B of `.local/designs/bottom-tab-icons-2026-11-30/` supplies both states of the inbox and settings tabs.
+// `node scripts/render-tab-icons.mjs` renders 24pt iOS assets at 2x and 3x and tintable Android assets (needs `rsvg-convert`).
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import * as lucide from 'lucide-react';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const INK = '#17181B';
-const strip = (name) => renderToStaticMarkup(React.createElement(lucide[name], { width: 24, height: 24 }))
-  .replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '').replaceAll('></circle>', '/>').replaceAll('></path>', '/>').replaceAll('></polyline>', '/>');
-const firstPath = (name) => strip(name).match(/<path d="([^"]+)"/)[1];
-
-const TABS = [
-  { ios: 'Home-InboxSelected', android: 'home_inbox_selected', body: `<path d="${firstPath('Inbox')}"/>`, detail: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/>' },
-  { ios: 'Home-TasksSelected', android: 'home_tasks_selected', body: '<circle cx="12" cy="12" r="10"/>', detail: '<path d="M12 6v6l4 2"/>' },
-  { ios: 'Home-SettingsSelected', android: 'home_settings_selected', body: `<path d="${firstPath('Settings')}"/>`, detail: '<circle cx="12" cy="12" r="3"/>' },
-];
 const round = 'stroke-linecap="round" stroke-linejoin="round"';
+const stroke = (body, { fill = 'none', color = INK, width = 2 } = {}) =>
+  `<g fill="${fill}" stroke="${color}" stroke-width="${width}" ${round}>${body}</g>`;
+const cutOut = (body, hole) =>
+  `<defs><mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">`
+  + `<rect width="24" height="24" fill="#fff"/>${hole}</mask></defs><g mask="url(#cut)">${body}</g>`;
 
-const twoColours = (tab) => `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">`
-  + `<g fill="${INK}" stroke="${INK}" stroke-width="2" ${round}>${tab.body}</g>`
-  + `<g fill="none" stroke="#FFFFFF" stroke-width="2.4" ${round}>${tab.detail}</g></svg>`;
-const cutOut = (tab) => `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">`
-  + `<defs><mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/>`
-  + `<g fill="none" stroke="#000" stroke-width="2.4" ${round}>${tab.detail}</g></mask></defs>`
-  + `<g mask="url(#cut)" fill="#000" stroke="#000" stroke-width="2" ${round}>${tab.body}</g></svg>`;
+const trayRim = '<path d="M2.5 11.4 5.95 5.8A2 2 0 0 1 7.7 4.8h8.6a2 2 0 0 1 1.75 1l3.45 5.6"/>';
+const trayBowl = '<path d="M2.5 11.4h5.2l1.85 2.85h4.9l1.85-2.85h5.2v6.65a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z"/>';
+
+function cogTeeth() {
+  const points = [];
+  for (let tooth = 0; tooth < 8; tooth++) {
+    for (const [offset, radius] of [[-13, 7.25], [-7, 9.65], [7, 9.65], [13, 7.25]]) {
+      const radians = (tooth * 45 + offset - 90) * Math.PI / 180;
+      const x = (12 + radius * Math.cos(radians)).toFixed(3);
+      const y = (12 + radius * Math.sin(radians)).toFixed(3);
+      points.push(`${x} ${y}`);
+    }
+  }
+  return `<path d="M${points.join('L')}Z"/>`;
+}
+
+const gear = cogTeeth();
+const clockFace = '<circle cx="12" cy="12" r="10"/>';
+const clockHands = '<path d="M12 6v6l4 2"/>';
+const TABS = [
+  {
+    ios: 'Home-InboxOutline', android: 'home_inbox_outline', template: true,
+    art: stroke(trayRim) + stroke(trayBowl),
+  },
+  {
+    ios: 'Home-InboxSelected', android: 'home_inbox_selected',
+    art: stroke(trayRim) + stroke(trayBowl, { fill: INK }),
+  },
+  {
+    ios: 'Home-SettingsOutline', android: 'home_settings_outline', template: true,
+    art: stroke(gear + '<circle cx="12" cy="12" r="3"/>'),
+  },
+  {
+    ios: 'Home-SettingsSelected', android: 'home_settings_selected',
+    art: cutOut(stroke(gear, { fill: INK }), '<circle cx="12" cy="12" r="3.25" fill="#000"/>'),
+  },
+  {
+    ios: 'Home-TasksSelected', android: 'home_tasks_selected',
+    art: stroke(clockFace, { fill: INK }) + stroke(clockHands, { color: '#FFFFFF', width: 2.4 }),
+    androidArt: cutOut(stroke(clockFace, { color: '#000', fill: '#000' }),
+      stroke(clockHands, { color: '#000', width: 2.4 })),
+  },
+];
 
 const scratch = join(root, '.local/tab-icons');
 mkdirSync(scratch, { recursive: true });
-const png = (svg, name, pixels, out) => {
+const source = (name, art) => {
   const file = join(scratch, `${name}.svg`);
-  writeFileSync(file, svg);
+  writeFileSync(file, `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">${art}</svg>`);
+  return file;
+};
+const png = (file, pixels, out) => {
   execFileSync('rsvg-convert', ['--width', String(pixels), '--height', String(pixels), '--output', out, file]);
 };
 
 for (const tab of TABS) {
-  // iPhone
+  const file = source(tab.ios, tab.art);
   const set = join(root, 'native/ios/Dudu/Assets.xcassets', `${tab.ios}.imageset`);
   mkdirSync(set, { recursive: true });
-  png(twoColours(tab), `${tab.ios}-2x`, 48, join(set, `${tab.ios}@2x.png`));
-  png(twoColours(tab), `${tab.ios}-3x`, 72, join(set, `${tab.ios}@3x.png`));
+  png(file, 48, join(set, `${tab.ios}@2x.png`));
+  png(file, 72, join(set, `${tab.ios}@3x.png`));
   writeFileSync(join(set, 'Contents.json'), `${JSON.stringify({
     images: [{ idiom: 'universal', filename: `${tab.ios}@2x.png`, scale: '2x' }, { idiom: 'universal', filename: `${tab.ios}@3x.png`, scale: '3x' }],
-    info: { author: 'xcode', version: 1 }, properties: { 'template-rendering-intent': 'original' },
+    info: { author: 'xcode', version: 1 },
+    properties: { 'template-rendering-intent': tab.template ? 'template' : 'original' },
   }, null, 2)}\n`);
-  // Android (the vector it replaces is gone: one name, one file)
-  png(cutOut(tab), `${tab.android}`, 192, join(root, 'native/android/app/src/main/res/drawable-nodpi', `${tab.android}.png`));
-  const old = join(root, 'native/android/app/src/main/res/drawable', `${tab.android}.xml`);
-  if (existsSync(old)) rmSync(old);
+  const androidFile = tab.androidArt ? source(tab.android, tab.androidArt) : file;
+  png(androidFile, 192, join(root, 'native/android/app/src/main/res/drawable-nodpi', `${tab.android}.png`));
 }
-console.log('Rendered the selected tab icons (iPhone and Android).');
+console.log('Rendered the iOS and Android tab icons.');

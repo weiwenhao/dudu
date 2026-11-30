@@ -142,9 +142,9 @@ private fun GuideComputerRow(name: String, address: String, failed: Boolean, sel
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Glyph(DuduGlyphs.computer, size = 22)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(name, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(name, fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = if (failed) ConnectionFailureRed else Color.Unspecified)
-            if (address.isNotEmpty()) Text(address, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
+            if (address.isNotEmpty()) Text(address, fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
                 color = if (failed) ConnectionFailureRed else muted)
         }
         Spacer(Modifier.width(4.dp))
