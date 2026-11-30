@@ -464,7 +464,7 @@ struct DuduRootView: View {
                 .accessibilityHidden(!isSidebarOpen || isSearchActive)
                 .zIndex(0)
             cardLayer(in: geometry, drawerWidth: width)
-                .accessibilityHidden(isSidebarOpen && isSearchActive)
+                .accessibilityHidden(activityMenuIsVisible || isSidebarOpen && isSearchActive)
                 .zIndex(1)
             if isSidebarOpen {
                 DrawerBackdrop(
@@ -497,7 +497,6 @@ struct DuduRootView: View {
                 .zIndex(4)
             }
         }
-        .accessibilityHidden(activityMenuIsVisible)
         .overlay {
             if activityMenuIsVisible, let session = store.selectedSession, let computer = store.activeComputer {
                 SessionActivityMenu(

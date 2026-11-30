@@ -31,6 +31,8 @@ struct SessionActivityMenu: View {
                 .padding(.trailing, DuduLayout.toolbarHorizontalPadding)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, dismiss)
         .task(id: "\(store.status)/\(store.connectionRevision)") { await read(.team, model: team) }
         .task(id: "\(store.status)/\(store.connectionRevision)") { await read(.jobs, model: jobs) }
@@ -53,7 +55,6 @@ struct SessionActivityMenu: View {
         .overlay(shape.strokeBorder(DuduStyle.line, lineWidth: 0.65).allowsHitTesting(false))
         .clipShape(shape)
         .shadow(color: .black.opacity(0.15), radius: 14, y: 6)
-        .accessibilityAddTraits(.isModal)
     }
 
     private var divider: some View {
