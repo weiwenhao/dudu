@@ -114,8 +114,8 @@ jobs:
         run: |
           sudo chown "$(id -u)" /dev/kvm
           image='system-images;android-36;google_apis;x86_64'
-          sdkmanager emulator "$image"
-          avdmanager create avd --name dudu-release --package "$image" --device pixel_6 <<< no
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator "$image"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name dudu-release --package "$image" --device pixel_6 <<< no
           "$ANDROID_HOME/emulator/emulator" -avd dudu-release -port 5554 -no-window -no-audio \
             -no-snapshot -no-boot-anim -gpu swiftshader > "$RUNNER_TEMP/dudu-emulator.log" 2>&1 &
           if ! timeout 240s bash -c '
