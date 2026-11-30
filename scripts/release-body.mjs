@@ -1,6 +1,5 @@
 // The text of a release page (owner, 2026-11-26): the install lines, then what changed, then the link to the full list of changes.
-// What changed is `release-notes/<version>.md`: both languages, written and reviewed before the tag is pushed. Without that file the page gets the install lines only,
-// and the workflow adds the list that GitHub generates.
+// Keep the reviewed summary in both languages in `release-notes/<version>.md` before pushing the tag.
 // Usage: node scripts/release-body.mjs <version> <tag> <owner/repo>      prints the Markdown of the page.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -52,10 +51,11 @@ export function previousTag(tag, tags) {
 }
 
 export function releaseBody({ version, tag, repo, tags, notes }) {
-  if (!notes) return INSTALL;
+  const summary = notes?.trim();
+  if (!summary) throw new Error(`Add reviewed release notes to release-notes/${version}.md before publishing.`);
   const previous = TAG.test(tag) ? previousTag(tag, tags) : undefined;
   const changelog = previous ? `**Full Changelog**: https://github.com/${repo}/compare/${previous}...${tag}` : '';
-  return [INSTALL, notes.trim(), changelog].filter(Boolean).join('\n\n');
+  return [INSTALL, summary, changelog].filter(Boolean).join('\n\n');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
