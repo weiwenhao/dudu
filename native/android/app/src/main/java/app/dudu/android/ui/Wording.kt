@@ -376,7 +376,7 @@ internal val english = mapOf(
     "公网地址请使用 HTTPS" to "Use HTTPS for a public address",
     "请粘贴电脑生成的完整配对链接" to "Paste the complete pairing link generated on your computer",
     "无法连接内网地址" to "Cannot connect to the local address",
-    "内网和公网都无法连接" to "Cannot connect to the local or public address",
+    "连接失败" to "Connection failed",
     "连接已断开" to "Disconnected",
     "请求内容无效，请检查后重试。" to "Invalid request. Check it and try again.",
     "请求的会话或资源已不存在。" to "This session or resource no longer exists.",

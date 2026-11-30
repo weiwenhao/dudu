@@ -549,7 +549,7 @@ fun problemText(code: String): String = when (code) {
     "INSECURE_PUBLIC" -> w("公网地址请使用 HTTPS")
     "MISSING_CREDENTIAL" -> w("请粘贴电脑生成的完整配对链接")
     "ROUTES_UNAVAILABLE_LAN" -> w("无法连接内网地址")
-    "ROUTES_UNAVAILABLE" -> w("内网和公网都无法连接")
+    "ROUTES_UNAVAILABLE" -> w("连接失败")
     "TIMEOUT" -> w("连接超时")
     "DISCONNECTED" -> w("连接已断开")
     "INVALID_ARGUMENT" -> w("请求内容无效，请检查后重试。")

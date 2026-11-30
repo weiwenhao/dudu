@@ -183,7 +183,7 @@ enum DuduFailure: Error, LocalizedError, Sendable, Equatable {
         case .missingCredential: return L10n.text("请粘贴电脑生成的完整配对链接")
         case .identityMismatch: return L10n.text("配对信息与电脑不匹配，请重新配对")
         case .connectionFailed: return L10n.text("无法连接，请检查电脑和网络")
-        case .routesUnavailable(let onlyLAN): return onlyLAN ? L10n.text("无法连接内网地址") : L10n.text("内网和公网都无法连接")
+        case .routesUnavailable(let onlyLAN): return onlyLAN ? L10n.text("无法连接内网地址") : L10n.text("连接失败")
         case .timedOut: return L10n.text("连接超时")
         case .resultUnknown: return L10n.text("请求可能已在电脑执行，请查看会话状态后再操作。")
         case .disconnected: return L10n.text("连接已断开")

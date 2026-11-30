@@ -155,7 +155,7 @@
 | 关闭电脑连接 | Close computer connections | 新增，待审 | ComputerListView.swift |
 | 关闭设置 | Close settings | 新增，待审 | SettingsView.swift |
 | 其他设置 | Other settings | 新增，待审 | SettingsView.swift、Navigation or embedded pages |
-| 内网和公网都无法连接 | Cannot connect to the local or public address | 新增，待审 | Models.swift |
+| 连接失败 | Connection failed | 用户指定 | ConnectionModels.swift |
 | 内网地址 | LAN address | 复用 shell.lan | ComputerConnectionView.swift |
 | 写入 | Write | 新增，待审 | Transcript.swift |
 | 分 | m  | 复用 pet.duration.minute | TaskSheets.swift |
