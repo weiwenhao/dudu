@@ -112,10 +112,14 @@ jobs:
 
       - name: Start the Android test emulator
         run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/dudu-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           sudo chown "$(id -u)" /dev/kvm
           image='system-images;android-36;google_apis;x86_64'
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator "$image"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name dudu-release --package "$image" --device pixel_6 <<< no
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name dudu-release --package "$image" --device pixel_6 \
+            --path "$ANDROID_AVD_HOME/dudu-release.avd" <<< no
           "$ANDROID_HOME/emulator/emulator" -avd dudu-release -port 5554 -no-window -no-audio \
             -no-snapshot -no-boot-anim -gpu swiftshader > "$RUNNER_TEMP/dudu-emulator.log" 2>&1 &
           if ! timeout 240s bash -c '
