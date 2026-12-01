@@ -35,6 +35,7 @@
 // (more than 1,000 waited for one connector: the oldest are given up). Text is not taken as an instruction anywhere in here.
 // The owner's marks sit beside that and change none of it: `done_at` (they dealt with it themselves, no issue made),
 // `deleted_at` (it was wrong) and `by_owner` (the owner, not 嘟嘟, decided the issue).
+import { createHash } from 'node:crypto';
 import { matchQuery, segment } from '../segment.mjs';
 import { addMessages, mergeMessages, newestSaid, titleFromText } from './records.mjs';
 
@@ -233,8 +234,12 @@ export function createInbox(db, { now = Date.now } = {}) {
     let missed = 0;
     const at = now();
     const signal = (value) => (value === true ? 1 : value === false ? 0 : null);
+    const exists = (sourceId) => sql('SELECT 1 FROM inbox_records WHERE connector = ? AND source_id = ? LIMIT 1').get(connector, sourceId);
     transaction(() => {
-      for (const record of records) {
+      for (const incoming of records) {
+        // Older versions replaced some source IDs with a hash. Keep those rows' identity when their original ID is collected again.
+        const legacy = `ref-${createHash('sha256').update(incoming.sourceId).digest('hex').slice(0, 16)}`;
+        const record = !exists(incoming.sourceId) && exists(legacy) ? { ...incoming, sourceId: legacy } : incoming;
         if (record.update) {
           changes.push(record);
           continue;

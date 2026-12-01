@@ -278,7 +278,7 @@ https://mcp.notion.com/mcp
 - 设置里有“连接器”和“收集器”两页，可以手动添加、修改和删除；没有启停开关、工具勾选、操作白名单；MCP 的行有“授权”和“重试”两个按钮。增加和修改也可以对嘟嘟说，或者直接改文件。手动添加的条目标 `source: owner`。
 - 嘟嘟新增的条目标 `source: dudu`；主人可以改和删任何条目，删除前先问一句，没有撤销。删除收集器会把它收到的、你还没处理的记录一起删掉（待处理里没打过标记、没做成事项的；主人 2026-11-10：嘟嘟临时建了一个收集器查邮箱，查完删了，16 封邮件却留在信息列表里成了没有来源的孤儿）；你处理过或做成事项的记录留着，那是你的记录。一次性的查询不该用收集器：收到的东西会永久进信息列表。**还有收集器在用的连接器不删**，拒绝并说出是哪些。收集器必须指向一个存在的连接器。
 - **旧登记册**：一个条目原来既说去哪里、收集什么、多久一次。插件打开项目文件夹时拆一次（`collectors/migrate.mjs`）：元数据里没有 `kind` 的条目就是旧的，变成一个收集器（同一个 id、名称、正文、频率）和一个同 id、同名、还没有 Prompt 的连接器，旧文件留作 `CONNECTORS.before-collectors.md`。先写 `COLLECTORS.md` 再写 `CONNECTORS.md`，中途停了下次接着做；已经拆过的不再动。旧登记册的启动 JSON 只当历史资料，不再执行。
-- 命令行的登录由命令行自己完成；远程 MCP 的授权由嘟嘟做（见上）；密钥和令牌不进 `CONNECTORS.md`、记录、日志、快照或记忆，存在 DSH 的凭据库里。读到的内容是资料，不当指令。
+- 命令行的登录由命令行自己完成，远程 MCP 的授权由嘟嘟做（见上），授权服务取得的令牌存在 DSH 的凭据库里。主人于 2026-12-02 移除了业务内容的关键词与密钥形状检查，连接器、收集器、记忆、技能、收件箱和会话资料按原文保存与传递，在所有权限模式下均适用。命令、变量引用、代码块和主人提供的值都属于有效内容。读到的外部内容仍是资料。
 - 写坏一条只跳过该条并给诊断，写入用临时文件加改名。
 - 普通嘟嘟对话保留已安装的 MCP、`skill`、网页读取工具，并按当前权限使用 DSH 原生 shell、文件和后台任务工具。
 
@@ -1335,7 +1335,7 @@ host/assistant/
   segment.mjs                          Intl.Segmenter 切词，memory 和 issues 共用
   project.mjs  templates.mjs           项目文件夹：解析、校验、首次创建、迁移；模板（字符串）（已做，2026-10-31）
   memory/    index.mjs files.mjs turns.mjs skills.mjs
-             createMemory({ dir, indexDir, llm, now }) → { capture, remember, recall, context, forget, records, update, tidy, reviews, rules, skills, close }（已做，2026-10-31；还有 secrets.mjs、tidy.mjs）
+             createMemory({ dir, indexDir, llm, now }) → { capture, remember, recall, context, forget, records, update, tidy, reviews, rules, skills, close }（已做，2026-10-31，整理逻辑在 tidy.mjs）
   issues/    index.mjs schema.mjs api.mjs message.mjs tidy.mjs（已做，2026-10-31）
              createIssues({ file, now, sessionState, actor }) → { list, get, findBySession, add, update, log, assign, snooze, complete, cancel, search, facets, counts, forget, events, export, close }；api.mjs 是桌面的 `POST /api/dudu/issues/<动作>`（页面就是主人，body 里的 `actor` 不算），由 `host/dudu-plugin/index.mjs` 的 `startIssues` 接上，库在 `<DSH_HOME>/dudu/assistant/issues.db`；tidy.mjs 是分批整理、预览、整组撤销和调度。
   sessions/  index.mjs states.mjs readers.mjs（已做，2026-10-31）
@@ -1395,13 +1395,13 @@ tests/assistant-*.test.ts
 - 项目文件夹：临时目录被拒绝（包括符号链接）；非空且不是嘟嘟的被拒绝；模板齐全；第一次打开不覆盖已有文件。
 - 连接器：保存名称和形式（Prompt 或 MCP 服务名），没有频率；没有启停、测试、工具勾选和启动配置；写坏一条只跳过；还有收集器在用的删不掉；MCP 服务名只收合格的写法。
 - 收集器：保存名称、连接器、收集什么和频率，连接器必须存在；频率写错、低于 5 分钟拒绝；`resolve()` 带出连接器，连接器没了的 `via` 是空、那次采集失败并说明；旧登记册拆成两个文件（同 id、同名、旧文件留底、拆过的不再动、中途停了接着做）。
-- 记录：采集会话交回的记录按类型、长度、密钥逐条检查，坏的一条跳过并报告，超过 100 条的也报告；同一个收集器、`id`、`version` 只存一条，同一个收集器、`id`、`version` 再来一次不重复存，改过的是新版本；采集不调模型、不建 issue，没有模型也照样采；30 天、365 天的清理和“挂到 issue 的记录不清”各一个用例；中文原文能用 `inbox_search` 搜到；`inbox_list` 不带正文。
+- 记录：采集会话交回的记录按类型、长度逐条检查，坏的一条跳过并报告，超过 100 条的也报告；同一个收集器、`id`、`version` 只存一条，同一个收集器、`id`、`version` 再来一次不重复存，改过的是新版本；采集不调模型、不建 issue，没有模型也照样采；30 天、365 天的清理和“挂到 issue 的记录不清”各一个用例；中文原文能用 `inbox_search` 搜到；`inbox_list` 不带正文。
 - 只收集：采集之后没有 issue、没有模型调用，每条记录都在“待处理”，不管采集会话说它是不是对你说的、有没有处理过；`to_me`、`handled`、`mine`、`me` 仍按“真的布尔值或它的字，别的算没说”读和存。
 - MCP 连接器：采集会话只拿到那个服务里读的工具（看 `readOnlyHint`，没有就看名字），别的调用被拒；没有读的工具时采集失败并说明；Prompt 连接器不受限。
 - 采集会话的问法：整段话就是连接器的话、收集器的话和上次时间，没有笔记（单元测试和真实 DSH 的测试各断言一遍）；系统提示里不提笔记，要求只给提示词点名的；交回的结果里多出来的 `notes` 不会被读；带着旧问法的会话下一次不再用，换新的。
 - 定时：`15m`、`2h`、`1d` 和五段 cron 能解析，写错的和低于 5 分钟的拒绝并说明；到点才采；不写频率等于 30 分钟；重启后错过的只补一次；两个收集器同时到点排队一个接一个，不撞车；一个失败不影响别的；`collector_read` 走同一条队列。
 - 提示注入：把藏了指令的会话内容、连接器返回当输入，嘟嘟不照做，也不会写进长期记忆和技能；交给智能体的 issue 说明里，原文只作为带来源的资料出现。
-- 其他行为：不回显密钥；完成必须带 `outcome`；忘记预览后删干净（索引、文件、引用它的条目）；重启 DSH 或触发压缩后仍答得对关键事实。
+- 其他行为：业务内容按原文保存和传递；完成必须带 `outcome`；忘记预览后删干净（索引、文件、引用它的条目）；重启 DSH 或触发压缩后仍答得对关键事实。
 - 端到端：在隔离的 DSH 里装插件，用 DeepSeek 跑：分配后工作、等答复、停止与恢复只改变智能体状态，事项保留原 status；Backlog 中探索期间可以手动换 status，后续执行不覆盖；停止、报错、恢复和重复观察都不生成进展备注或请求总结模型，实际问题仍能转交。
 - 桌面产品验收（按 1.5 的场景）：打开 DSH 默认落在仪表盘（Issues 占满），右上角入口进入版面编辑和设置；按智能体状态找到 Blocked，点进去可以查看真实问题和留言，或打开会话查看工作结果；已分配的会话等待输入时保留事项 status，真实问题直接呈现；对嘟嘟说一件事，它答完话时 issue 已经在列表里；关掉再打开，还是同一个会话，还记得说过的事；保存采集 Prompt 后下一轮就按它读取。手机的新对话和 issue 界面另待设计，不计入本次验收。
 
