@@ -121,8 +121,8 @@ test('sharing adds the record to an open issue\'s activity as the owner\'s note 
   assert.equal(shared.record.byOwner, true);
   const log = issues.get(open.id).log.find((entry: any) => entry.kind === 'note');
   assert.equal(log.actor, 'owner');
-  assert.match(log.text, /^飞书: 来信 a\n\n周四前补两张票据\n\n来源：飞书 · https:\/\/mail\.test\/a$/);
-  assert.deepEqual(log.data, { source: 'connector', ref: 'lark:a', record: a.id, url: 'https://mail.test/a' });
+  assert.match(log.text, /^飞书: 来信 a\n\n周四前补两张票据$/, 'the note carries no source link; the issue keeps its own 打开来源');
+  assert.deepEqual(log.data, { source: 'connector', ref: 'lark:a', record: a.id, url: 'https://mail.test/a' }, 'the url is still kept as structured data for 打开来源');
   assert.deepEqual(ids(api.execute('list', { tab: 'done' })), ['来信 a']);
   assert.equal(inbox.pending('lark').length, 1, 'only the other one is left for 嘟嘟');
   assert.equal(api.execute('share', { id: a.id, issue: open.id }).outcome, 'no_op', 'the same issue twice');

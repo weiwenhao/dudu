@@ -89,7 +89,7 @@ export function sessionMessage(records, name, budget = MESSAGE_CHARS) {
     if (record.from) head.push(`发送人：${cut(record.from, 100)}`);
     const at = stamp(record.at ?? record.collectedAt);
     if (at) head.push(`时间：${at}`);
-    head.push(`来源：${[name(record), record.sourceId, record.url].filter(Boolean).join(' · ')}`);
+    head.push(`来源：${[name(record), record.sourceId].filter(Boolean).join(' · ')}`);
     const parts = [head.join('\n')];
     if (record.text) parts.push(cut(record.text, Math.floor(share * 0.7)));
     const around = (record.context ?? []).filter((entry) => entry?.text);
@@ -263,8 +263,7 @@ export function createInboxApi({ issues, collectors = () => null, forward = null
     if (!fresh.length) return { outcome: 'no_op', message: 'It is in this issue already.' };
     for (const record of fresh) {
       const name = clip(called.get(record.connector) ?? record.connector, 100);
-      const where = record.url ? `\n\n${W.sourceLine(name, record.url)}` : '';
-      const text = `${name}: ${clip(record.title, 300)}${record.text ? `\n\n${clip(record.text, 3000).trimEnd()}` : ''}${where}`;
+      const text = `${name}: ${clip(record.title, 300)}${record.text ? `\n\n${clip(record.text, 3000).trimEnd()}` : ''}`;
       const logged = issues.log(issue.id, {
         kind: 'note', text, actor: 'owner',
         data: { source: 'connector', ref: `${record.connector}:${record.sourceId}`, record: record.id, ...(record.url ? { url: record.url } : {}) },
