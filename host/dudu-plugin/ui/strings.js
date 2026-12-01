@@ -298,7 +298,7 @@ const en = {
     connectorsPage: {
       addCustom: 'Add custom connector', addLabel: 'Connector', search: 'Search', back: 'Back',
       views: { available: 'Available', connected: 'Connected' },
-      groups: { here: 'Discovered', work: 'Work', projects: 'Projects', dev: 'Development', web: 'Web' }, // NEW: Projects and Web (the owner's list of 2026-11-06); Discovered (2026-11-23)
+      groups: { here: 'Discovered', work: 'Work', projects: 'Projects', dev: 'Development', 'ai-native': 'AI Native', web: 'Web' }, // NEW: Projects and Web (the owner's list of 2026-11-06); Discovered (2026-11-23); AI Native (2026-12-02, the owner's own words, kept in English in both locales)
       connect: 'Connect', authorize: 'Authorize', disconnect: 'Disconnect',
       // NEW (2026-11-23): the connectors page after Muse's (.local/designs/connectors-muse-2026-11-23); the Chinese is the owner's approved wording, the English awaits review.
       sheet: {
@@ -652,7 +652,7 @@ const zh = {
     connectorsPage: {
       addCustom: '添加自定义连接器', addLabel: '连接器', search: '搜索', back: '返回',
       views: { available: '可用', connected: '已连接' },
-      groups: { here: '发现', work: '办公', projects: '项目', dev: '开发', web: '网页' }, // NEW: 项目、网页（主人 2026-11-06 点头的那份清单里的组名）；发现（主人 2026-11-23）
+      groups: { here: '发现', work: '办公', projects: '项目', dev: '开发', 'ai-native': 'AI Native', web: '网页' }, // NEW: 项目、网页（主人 2026-11-06 点头的那份清单里的组名）；发现（主人 2026-11-23）；AI Native（主人 2026-12-02 原话，两种语言都保留英文）
       connect: '连接', authorize: '授权', disconnect: '断开',
       // 主人 2026-11-23 审过的连接器新流程的字（见英文那边的说明）
       sheet: {
