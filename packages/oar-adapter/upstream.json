@@ -188,6 +188,16 @@
           "after": "01a3e81202d5e3d4b1507206c3941def5eef37a4bc448e14f92c7d868baa519b"
         }
       }
+    },
+    {
+      "file": "patches/resume-cwd-normalize.patch",
+      "purpose": "Percent-decode a Windows session cwd before comparing it, so a non-ASCII directory resumes (dudu #21).",
+      "files": {
+        "dist/shared/same-directory.js": {
+          "before": "a18c8a07136514c003c17f278a0b4b0a0fade3f94c814573405bcd05cffbfe52",
+          "after": "181da7e80245ec9f753198e30256fbe8f7e3268271ba109cae6572496e85f6b1"
+        }
+      }
     }
   ]
 }
