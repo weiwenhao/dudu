@@ -165,7 +165,7 @@ export function Conversations({ request, home, scope, listKey, header, controls,
   return <ConversationSplit sidebar={compact => <>
     <ConversationSidebar request={request} entries={entries} pins={pins} home={home} selected={selected} listKey={listKey}
       open={open} openChild={openChild} menu={menu} badge={badge} header={header(compact)} controls={!compact && controls} hidden={search?.open && !compact} />
-    {search?.open && !compact && <SearchPage request={request} selected={selected} onOpen={open} badge={badge} onOpenIssue={onOpen} onClose={search.onClose} />}
+    {search?.open && !compact && <SearchPage request={request} selected={selected} onOpen={open} badge={badge} menu={menu} onOpenIssue={onOpen} onClose={search.onClose} />}
     {search?.open && compact && <CloseSearch onClose={search.onClose} />}
   </>}>
     {selectedIssue && services && <IssueConversation key={selectedIssue.id} issue={selectedIssue} request={request} services={services} />}

@@ -354,7 +354,7 @@ private fun BoardConnectionNotice() {
  * One row of the board, the iPhone's `BoardConversationRow`: the avatar, the title (a sub-issue's under its parent) and the time, the last message and the agent's logo, which a spinner
  * replaces while the row's own change is saved. The sub-issue progress is a button of its own, 44 dp high, 8 dp before the logo, over the row's own tap.
  * The search page draws its conversations with it too (owner, 2026-11-27: each place in the rows of its own page): `highlight` is what was typed, whose words are coloured, and `snippet` the
- * line of the conversation's text that matched, which takes the place of the last message on two lines at most, so that the row is as tall as it needs; it has no long press and no progress button.
+ * line of the conversation's text that matched, which takes the place of the last message on two lines at most, so that the row is as tall as it needs. Both places use the same long-press menu.
  */
 @Composable
 internal fun ConversationRow(row: Conversation, busy: Boolean, onClick: () -> Unit, onLongClick: ((IntRect) -> Unit)?, onChildren: () -> Unit,

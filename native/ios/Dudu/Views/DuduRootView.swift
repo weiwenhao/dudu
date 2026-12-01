@@ -1150,6 +1150,7 @@ struct DuduRootView: View {
                 isActive: navigation.root.target == .board && homeTab == .board && !isSidebarOpen && !isBoardTransitioning,
                 onClose: closeBoardSearch,
                 onOpenConversation: openSearchedConversation,
+                onDetailIssue: { issueDetail = $0 },
                 onOpenIssue: { id in Task { await openIssueConversation(id: id) } },
                 onOpenSession: { sessionID in
                     guard let session = store.sessions.first(where: { $0.id == sessionID }) else { return }

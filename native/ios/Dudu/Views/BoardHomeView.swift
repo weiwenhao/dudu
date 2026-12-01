@@ -35,12 +35,9 @@ struct BoardView: View {
     let onOpen: (BoardIssue, BoardOpenTrace) async -> Void
     let onOpenAssistant: (BoardOpenTrace) async -> Void
     let onDetail: (BoardIssue) -> Void
-    @State private var removing: BoardIssue?
+    @State private var actions = BoardConversationActions()
     @State private var revealed: String?
     @State private var swiping: String?
-    @State private var editing: IssueActionRequest?
-    @State private var renaming: BoardIssue?
-    @State private var renameTitle = ""
     @State private var pinsExpanded = false
     @State private var showingFilters = false
     @State private var opening: String?
@@ -88,39 +85,12 @@ struct BoardView: View {
         .background(.white)
         .accessibilityIdentifier("board.page")
         .sheet(isPresented: $showingFilters) { BoardFilterSheet(board: board) }
-        .sheet(item: $editing) { request in
-            if request.action == .subIssue {
-                NewIssueSheet(board: board, store: store, parent: request.issue)
-            } else {
-                IssueActionsSheet(board: board, store: store, issue: request.issue, action: request.action)
-            }
-        }
+        .boardConversationActions($actions, board: board, store: store, isActive: isActive)
         .sheet(item: $subIssues, onDismiss: openSelectedSubIssue) { issue in
             BoardSubIssuesSheet(issue: issue, board: board, store: store) { child in
                 subIssueSelection = SubIssueSelection(issue: child, computer: store.activeComputer?.id, connection: store.connectionRevision)
                 subIssues = nil
             }
-        }
-        .alert(
-            removing.map { L10n.text("删除“{0} {1}”？", $0.reference, $0.title) } ?? L10n.text("删除"),
-            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
-        ) {
-            Button(L10n.text("取消"), role: .cancel) { removing = nil }
-            Button(L10n.text("删除"), role: .destructive) {
-                guard let issue = removing else { return }
-                removing = nil
-                Task { await board.delete(issue, using: store) }
-            }
-        } message: {
-            Text(L10n.text("将删除这条事项、活动和本地关联。来源消息和会话历史会保留。"))
-        }
-        .alert(L10n.text("重命名"), isPresented: Binding(
-            get: { renaming != nil }, set: { if !$0 { renaming = nil } }
-        )) {
-            TextField("", text: $renameTitle)
-            Button(L10n.text("取消"), role: .cancel) { renaming = nil }
-            Button(L10n.text("保存")) { rename() }
-                .disabled(renameTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || renameTitle.count > 300)
         }
         .onChange(of: store.activeComputer?.id) { _, _ in clearActions(); pinsExpanded = false }
         .onChange(of: board.tab) { _, _ in revealed = nil }
@@ -214,42 +184,11 @@ struct BoardView: View {
         .contextMenu { menu(for: entry) } preview: { SidebarSessionCard(title: title(entry)) }
     }
 
-    @ViewBuilder private func menu(for entry: BoardConversation) -> some View {
-        Button { revealed = nil; Task { await board.setPinned(entry, using: store) } } label: {
-            DuduLabel(entry.pinned ? L10n.text("取消置顶") : L10n.text("置顶"), icon: entry.pinActionGlyph)
-        }.disabled(!available(entry))
-        Button { revealed = nil; Task { await board.toggleUnread(entry, using: store) } } label: {
-            Label(entry.unread ? L10n.text("清除未读") : L10n.text("标为未读"), image: entry.readActionImage)
-        }.disabled(!available(entry) || entry.sessionId == nil)
-        if let issue = entry.issue {
-            Divider()
-            quickAction(.status, for: issue, entry: entry)
-            Button { revealed = nil; renameTitle = issue.title; renaming = issue } label: {
-                DuduLabel(L10n.text("重命名"), icon: .rename)
-            }.disabled(!available(entry))
-            Divider()
-            ForEach(IssueQuickAction.shown(for: issue)) { action in
-                if action == .status {
-                    Button { revealed = nil; onDetail(issue) } label: {
-                        DuduLabel(L10n.text("详情"), icon: .issueDetails)
-                    }
-                } else {
-                    quickAction(action, for: issue, entry: entry)
-                }
-            }
-            Divider()
-            Button { Task { await complete(entry) } } label: { DuduLabel(L10n.text("完成"), icon: .check) }
-                .disabled(!available(entry) || issue.statusType == "done")
-            Button(role: .destructive) { revealed = nil; removing = issue } label: {
-                DuduLabel(L10n.text("删除"), icon: .trash)
-            }.disabled(!available(entry))
-        }
-    }
-
-    private func quickAction(_ action: IssueQuickAction, for issue: BoardIssue, entry: BoardConversation) -> some View {
-        Button { revealed = nil; editing = IssueActionRequest(issue: issue, action: action) } label: {
-            DuduLabel(action.title, icon: action.glyph)
-        }.disabled(!action.isAvailable(for: issue) || !available(entry))
+    private func menu(for entry: BoardConversation) -> some View {
+        BoardConversationMenu(
+            entry: entry, board: board, store: store, actions: $actions, onDetail: onDetail, onAction: { revealed = nil }
+        )
+        .disabled(busy(entry))
     }
 
     private func open(_ entry: BoardConversation, trace: BoardOpenTrace) {
@@ -276,17 +215,6 @@ struct BoardView: View {
         guard let issue = entry.issue, available(entry), issue.statusType != "done" else { return }
         await board.complete(issue, using: store)
     }
-    private func rename() {
-        guard let issue = renaming else { return }
-        let title = renameTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        renaming = nil
-        let computer = store.activeComputer?.id
-        Task {
-            if await board.update(issue, patch: ["title": .string(title)], using: store) == nil, computer == store.activeComputer?.id {
-                board.report?(DuduToastMessage(text: L10n.text("更改没能保存"), kind: .error))
-            }
-        }
-    }
     private func openSelectedSubIssue() {
         guard let selection = subIssueSelection else { return }
         subIssueSelection = nil
@@ -295,7 +223,8 @@ struct BoardView: View {
         Task { await onOpen(selection.issue, BoardOpenTrace()) }
     }
     private func clearActions() {
-        removing = nil; revealed = nil; swiping = nil; editing = nil; renaming = nil; opening = nil
+        actions = BoardConversationActions()
+        revealed = nil; swiping = nil; opening = nil
         subIssueSelection = nil; subIssues = nil; showingFilters = false
     }
 }

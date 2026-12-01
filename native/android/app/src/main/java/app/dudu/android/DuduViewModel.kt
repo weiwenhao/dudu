@@ -1190,7 +1190,15 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun finishChange(id: String) {
         mutable.update { it.copy(changing = it.changing - id) }
-        if (state.value.changing.isEmpty()) refresh(quiet = true)
+        if (state.value.changing.isEmpty()) {
+            refresh(quiet = true)
+            refreshSearch()
+        }
+    }
+
+    /** A completed menu action refreshes its search results after the mutation has settled. */
+    private fun refreshSearch() {
+        if (state.value.route?.name == "search") search.retry()
     }
 
     /** Rename from the board's menu: the dialog has closed already; a refusal says 更改没能保存 (the iPhone's `BoardView.rename`). */
@@ -1203,7 +1211,10 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val changed = Issue.parse(client.request("issue.update", json("id" to issue.id, "patch" to json("title" to name))).getJSONObject("issue"))
-                if (currentGeneration == generation) receiveIssue(changed)
+                if (currentGeneration == generation) {
+                    receiveIssue(changed)
+                    refreshSearch()
+                }
                 refresh(quiet = true)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -1227,6 +1238,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         client.request("issue.update", json("id" to issue.id, "patch" to patch))
         mutable.update { it.copy(panel = null) }
         refresh()
+        refreshSearch()
     }
 
     /** 完成 from the swipe or the menu: the row shows its spinner while the computer moves the issue to its done status; a refusal says 更改没能保存 (the iPhone's `BoardModel.complete`). */
@@ -1264,6 +1276,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
             client.request("issue.assign", json("id" to issue.id, "project" to project.json(), "agent" to agent))
             mutable.update { it.copy(panel = null) }
             refresh()
+            refreshSearch()
         }
     }
 
@@ -1287,6 +1300,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
             require(result.getBoolean("forgotten") && result.getLong("id") == panel.issue.id)
             mutable.update { it.copy(panel = null) }
             refresh()
+            refreshSearch()
         }
     }
 
