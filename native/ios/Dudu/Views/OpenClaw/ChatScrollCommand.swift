@@ -4,6 +4,7 @@
 // - only `chatReaderScrollReleasesFollow`, `ScrollFollowTarget` and `ChatScrollFollowState` are taken; the rule of OpenClaw's jump button, the macOS anchor modifier, the jump slot and
 //   the turn command are left out (Dudu's jump button keeps its own rule, `ChatScrollPosition.isAwayFromEnd`).
 // - `ScrollFollowTarget.turn` takes our row id (`String`), and `.rowTop` is added.
+// - `stableViewportHeight` is added (2026-12-01): the last `ChatScrollPosition.visibleHeight` measured with no keyboard up.
 
 import SwiftUI
 
@@ -48,6 +49,10 @@ final class ChatScrollFollowState {
     var hasNewerContentBelow = false
     #if os(iOS)
     var isKeyboardTransitioning = false
+    /// A keyboard that opens while the reader is not following must not, by shrinking the viewport alone, move
+    /// `ChatScrollPosition.isAwayFromEnd` across its threshold over content that never actually moved: the jump
+    /// button flashing on and the composer sitting over a row that was in view a moment before (owner, 2026-12-01).
+    var stableViewportHeight: CGFloat = 0
     #endif
 
     init() {

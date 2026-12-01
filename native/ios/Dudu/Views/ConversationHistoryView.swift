@@ -153,8 +153,12 @@ struct ConversationHistoryView<Content: View>: View {
             scroll.hasNewerContentBelow = !isAtLiveEdge
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
-            ChatScrollPosition.isAwayFromEnd(
-                contentHeight: geometry.contentSize.height, containerHeight: geometry.visibleHeight,
+            // While the keyboard is up, a reader who is not following must be measured against the viewport
+            // they were actually reading at, not the one the keyboard just shrank it to: shrinking alone must
+            // not swing this away-from-end reading across its threshold over content that never moved.
+            let height = keyboardVisible ? max(geometry.visibleHeight, scroll.stableViewportHeight) : geometry.visibleHeight
+            return ChatScrollPosition.isAwayFromEnd(
+                contentHeight: geometry.contentSize.height, containerHeight: height,
                 contentOffset: geometry.contentOffset.y, topInset: geometry.contentInsets.top
             )
         } action: { _, away in
@@ -164,6 +168,7 @@ struct ConversationHistoryView<Content: View>: View {
         // opens and stays at its end would never say so (the read receipt waits for it).
         .onScrollGeometryChange(for: HistoryGeometry.self) { HistoryGeometry($0) } action: { _, geometry in
             lastGeometry.value = geometry
+            if !keyboardVisible { scroll.stableViewportHeight = geometry.visibleHeight }
             let atEnd = geometry.isAtEnd
             if lastGeometry.reportedAtEnd != atEnd {
                 lastGeometry.reportedAtEnd = atEnd
@@ -284,11 +289,16 @@ private struct HistoryGeometry: Equatable {
         bottomInset = geometry.contentInsets.bottom
     }
 
+    /// The frame less the top bar and the keyboard (`ChatScrollPosition.visibleHeight`).
+    var visibleHeight: CGFloat {
+        ChatScrollPosition.visibleHeight(containerHeight: viewportHeight, topInset: topInset, bottomInset: bottomInset)
+    }
+
     /// The end of the history is in view (Dudu's rule for the read receipt: within 1 pt).
     var isAtEnd: Bool {
         ChatScrollPosition.isAtEnd(
             contentHeight: contentHeight,
-            containerHeight: ChatScrollPosition.visibleHeight(containerHeight: viewportHeight, topInset: topInset, bottomInset: bottomInset),
+            containerHeight: visibleHeight,
             contentOffset: contentOffset, topInset: topInset, tolerance: 1
         )
     }
