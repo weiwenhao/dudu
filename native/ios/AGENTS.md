@@ -1,5 +1,7 @@
 This directory is the native SwiftUI iOS app. The parent repository also retains the previous Expo prototype for reference; Expo navigation and build rules do not apply to this native target.
 
+- The owner's 2026-12-03 inbox correction allows restoring a handled record even when it is linked to an issue. Its long-press menu, left swipe and detail bar all offer the existing 恢复 action. Restore returns the record to pending and clears the link and any earlier handled mark. The existing issue retains its content. This supersedes the older notes below that omit restore for linked records.
+
 - The owner's 2026-12-01 loading review uses `DuduLoadingRing` for App-rendered indeterminate spinners. Center initial page loading in the available content viewport below its toolbar and filters. The same rule applies on Android through `DeliveryLoadingMark`. A card, button or attachment centers its own inline indicator within its content area.
 
 - The owner's 2026-12-01 follow-up retries every read failure in the reviewed search, inbox, settings, task, todo, tool and file panels through `ReadRecovery`. Show loading only before any data has been loaded. Existing content, including a successfully loaded empty result, stays visible while refreshes retry silently in the background. Do not show a load-failure message or a manual retry button for these reads. Retry work belongs to the visible screen and its original computer or session. Mutations retain their existing single-attempt contracts. Compilation and unit tests do not establish runtime visual acceptance.

@@ -8,6 +8,12 @@ Read the root `AGENTS.md` first. Its design, wording, data safety and testing
 rules apply here. The owner approved Android emulator E2E for the initial
 implementation on 2026-11-17; that is not standing permission for future tasks.
 
+The owner's 2026-12-03 inbox correction allows restoring a handled record even
+when it is linked to an issue. Its long-press menu, left swipe and detail bar
+offer the existing 恢复 action, as on iOS. Restore returns the record to pending
+and clears the link and any earlier handled mark. The existing issue retains
+its content. This supersedes the older notes below that omit restore for linked records.
+
 The owner's 2026-12-01 follow-up keeps the reviewed search, inbox, settings,
 task, todo, tool and file panels retrying after every read failure. Passive
 reads recover through `retryConnectionRead`. Show loading only before any data

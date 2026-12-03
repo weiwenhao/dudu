@@ -520,7 +520,7 @@ export function createInbox(db, { now = Date.now } = {}) {
   const restore = (id) => transaction(() => {
     if (sql('UPDATE inbox_records SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL').run(id).changes === 1) return true;
     if (sql('UPDATE inbox_records SET done_at = NULL WHERE id = ? AND issue_id IS NULL AND done_at IS NOT NULL').run(id).changes === 1) return true;
-    return sql("UPDATE inbox_records SET state = 'new', verdict = NULL, issue_id = NULL, reason = '', judged_at = NULL, by_owner = 0 WHERE id = ? AND issue_id IS NOT NULL")
+    return sql("UPDATE inbox_records SET state = 'new', verdict = NULL, issue_id = NULL, reason = '', judged_at = NULL, done_at = NULL, by_owner = 0 WHERE id = ? AND issue_id IS NOT NULL")
       .run(id).changes === 1;
   });
 

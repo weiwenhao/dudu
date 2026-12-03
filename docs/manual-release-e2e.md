@@ -5,7 +5,7 @@
 ## DSH Web
 
 1. 用 `npm run package:desktop` 生成候选包。用 Desktop 自带的 `dsh` CLI 和独立的 `DSH_HOME`、`HOME` 跑 `dsh web`。可复用 `tests/e2e/harness.mjs` 的 `startDudu({ launchBrowser: false })` 搭建隔离服务，用 `DUDU_E2E_TGZ` 指向候选包。用 `desktopPackageIdentity` 核对运行环境安装的包和候选包目录。
-2. 用 `ego-browser skill` 查看本机用法。在 ego 的任务页打开隔离 Web，按页面的可访问名称点击操作。用 `authorizeBrowserOrigin` 换取隔离站点的 cookie，可通过一次性的回环入口交给 ego。DSH 原始登录 URL 留在进程内存中。验收后关闭任务页并停止隔离服务。
+2. 使用机主允许的浏览器控制方式，在独立任务窗口打开隔离 Web，按页面的可访问名称点击操作。使用 ego-browser 需要机主明确许可，也可用 Cua Driver 驱动独立 Chrome。用 `authorizeBrowserOrigin` 换取隔离站点的 cookie，可通过一次性的回环入口交给浏览器。DSH 原始登录 URL 留在进程内存中。验收后关闭任务窗口并停止隔离服务。
 3. 从嘟嘟看板进入搜索，输入已知关键词，切到会话和筛选项目，打开有会话的结果，再取消搜索回到看板。确认结果、右侧会话及导航都对。搜索改动涉及截断时，放入 101 条命中，让只有最旧一条属于另一个项目。确认无筛选只返回首批 100 条，项目选项仍出现，筛选后只剩第 101 条。
 4. 打开测试会话，发送一条可辨认的消息，确认回应和会话记录。让一轮保持运行，排队一条新消息，再让这一轮正常完成。核对排队项消失，后一条在同一会话被接收一次。
 5. 单独检查停止。若修复涉及 Antigravity 恢复阶段，用已登录的测试环境，或用 ACP 测试进程挂起一次 `session/resume`。排队后点停止，核对界面显示「已停止」、挂起的进程退出、被取消的输入未到达 `session/prompt`。DSH `0.2.2-rc.5` 在此时保留已排队输入。再发送一条新消息启动下一轮，核对保留的输入在同一原生会话被接收一次。
@@ -83,3 +83,5 @@ DUDU_ANDROID_TEST_CASES=nativeMemorySettingsShowsComputerData npm run android:e2
 [0.3.0 验收记录](manual-e2e/0.3.0.md)
 
 [0.3.1 验收记录](manual-e2e/0.3.1.md)
+
+[0.4.0 验收记录](manual-e2e/0.4.0.md)

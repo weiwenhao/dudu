@@ -160,6 +160,24 @@ test('restore undoes a share or a new-issue made by mistake: unlinked and waitin
   assert.deepEqual(ids(api.execute('list', { tab: 'todo' })), ['来信 b']);
 });
 
+test('restoring a linked record also clears an earlier handled mark', (t) => {
+  const { issues, inbox, api, ingest } = world(t);
+  const [shared, linked] = ingest('lark', [raw('shared'), raw('linked')]);
+  const issue = issues.add({ title: '恢复记录' }, { actor: 'owner' }).issue;
+
+  for (const record of [shared, linked]) {
+    assert.equal(api.execute('done', { id: record.id }).outcome, 'success');
+    assert.equal(api.execute(record.id === shared.id ? 'share' : 'link', { id: record.id, issue: issue.id }).outcome, 'success');
+    const restored = api.execute('restore', { id: record.id });
+    assert.equal(restored.outcome, 'success');
+    assert.equal(restored.record.done, false);
+    assert.equal(restored.record.issue, null);
+    assert.equal(inbox.get(record.id).record.doneAt, null);
+  }
+  assert.deepEqual(ids(api.execute('list', { tab: 'todo' })).sort(), ['来信 linked', '来信 shared']);
+  assert.deepEqual(ids(api.execute('list', { tab: 'done' })), []);
+});
+
 test('an unknown action and a body that is not an object are refused', async (t) => {
   const { api } = world(t);
   assert.equal(api.execute('nope', {}).code, 'unknown_action');

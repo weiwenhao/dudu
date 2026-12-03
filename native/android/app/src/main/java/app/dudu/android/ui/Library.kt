@@ -354,13 +354,13 @@ fun CollectorScreen(model: DuduViewModel, back: () -> Unit = model::backRoute,
                 val id = record.getLong("id")
                 val choosable = canChoose(record)
                 // The board list's swipe (owner, 2026-11-19: "右滑已处理，左滑点击转发，参考看板列表"; 删除 was in the swipe and stays): on the to-do list the right is 已处理, the left 转发
-                // and 删除; on 已处理 the left is 恢复 and 删除 and the right nothing. Not while rows are being chosen, and not on a record an issue holds.
-                val swipes = !selecting && choosable
+                // and 删除; on 已处理 the left is 恢复, plus 删除 for an unlinked record, and the right nothing. Not while rows are being chosen.
+                val swipes = !selecting
                 val handle = if (swipes && tab == "todo") RevealAction(w("已处理"), R.drawable.home_swipe_complete, SwipeColors.complete) { mark("done", listOf(record)) } else null
                 val swipe = if (!swipes) emptyList() else buildList {
                     if (tab != "todo") add(RevealAction(w("恢复"), DuduGlyphs.restore, SwipeColors.blue) { mark("restore", listOf(record)) })
                     else if (record.optJSONObject("issue") == null) add(RevealAction(w("转发"), DuduGlyphs.forward, SwipeColors.blue) { forwarding = listOf(record) })
-                    add(RevealAction(w("删除"), DuduGlyphs.trash, SwipeColors.delete) { revealed = null; deleting = listOf(record) })
+                    if (record.optJSONObject("issue") == null) add(RevealAction(w("删除"), DuduGlyphs.trash, SwipeColors.delete) { revealed = null; deleting = listOf(record) })
                 }
                 Box(Modifier.onSizeChanged { rowHeights[id] = (it.height / density.density).roundToInt() }) {
                 LibraryRowGroup(index == 0, index == items.lastIndex, grouped = sheet, inset = 16,
@@ -385,8 +385,12 @@ fun CollectorScreen(model: DuduViewModel, back: () -> Unit = model::backRoute,
                         leadingIcon = { InboxGlyph(DuduGlyphs.selectRows, 18) },
                         onClick = { selecting = true; selected = setOf(id); rowMenu = null })
                     val issue = record.optJSONObject("issue")
-                    if (issue != null) DropdownMenuItem(text = { Text(w("打开事项")) },
-                        leadingIcon = { InboxGlyph(DuduGlyphs.open, 18) }, onClick = { rowMenu = null; openIssue(issue) })
+                    if (issue != null) {
+                        DropdownMenuItem(text = { Text(w("打开事项")) },
+                            leadingIcon = { InboxGlyph(DuduGlyphs.open, 18) }, onClick = { rowMenu = null; openIssue(issue) })
+                        if (tab == "done") DropdownMenuItem(text = { Text(w("恢复")) },
+                            leadingIcon = { InboxGlyph(DuduGlyphs.restore, 18) }, onClick = { rowMenu = null; mark("restore", listOf(record)) })
+                    }
                     else if (tab != "done") {
                         DropdownMenuItem(text = { Text(w("转发")) },
                             leadingIcon = { InboxGlyph(DuduGlyphs.forward, 18) }, onClick = { rowMenu = null; forwarding = listOf(record) })
@@ -448,7 +452,7 @@ enum class ListLoad { Loading, Loaded, Failed }
 /**
  * One record in full, pushed over the list (‹ and ✕) or on its own (✕): the header is only the frame (owner, 2026-11-18, the inbox redesign: no ↗ and no ⋯), the words are one white card
  * (`RecordCard`), and what can be done is the labelled bar at the bottom: 转发 and 新建事项, the mark that is done with the record (已处理, or 恢复 on a handled one), and 更多, a menu of
- * filling in the context and deleting it (in red). A record an issue holds has 打开事项 and 补全上下文 and no 更多. As the iPhone's `CollectorRecordSheet`: the list's row is shown until the record
+ * filling in the context and deleting it (in red). A linked record has 打开事项, 恢复 and 补全上下文. As the iPhone's `CollectorRecordSheet`: the list's row is shown until the record
  * in full has come, one action at a time with a spinner in its place, a mark that went goes back to the list (a failure is the toast 更改没能保存), and a completion of the context is followed
  * until it is over (`InboxCompletions`), its failure said under the title.
  */
@@ -571,7 +575,9 @@ fun RecordScreen(route: Route, model: DuduViewModel, back: () -> Unit = model::b
                             val session = model.issueSession(issueId) ?: return@launch
                             (leave ?: { go -> go() }) { model.openSession(session, linked.optString("title"), issueId) }
                         }
-                    }.waiting("issue"), fillIn.waiting("complete"))
+                    }.waiting("issue"),
+                    BarItem(w("恢复"), DuduGlyphs.restore, "record-restore") { mark("restore") }.waiting("restore"),
+                    fillIn.waiting("complete"))
                 else listOf(BarItem(w("恢复"), DuduGlyphs.restore, "record-restore") { mark("restore") }.waiting("restore"), more.waiting("more"))
             } else listOf(
                 BarItem(w("转发"), DuduGlyphs.forward, "record-forward") { forwarding = true }.waiting("forward"),
