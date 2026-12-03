@@ -64,7 +64,7 @@ Dudu 不是 Grok Bot 类型的产品，在 Bot 类型产品中人类只需要和
 
 ## 开发指南
 
-欢迎在 [GitHub Issues](https://github.com/weiwenhao/dudu/issues) 反馈 Bug 和建议，也欢迎提交 Pull Request。改动较大时，建议先开一个 Issue 说说你的想法。
+欢迎在 [GitHub Issues](https://github.com/weiwenhao/dudu/issues) 反馈 Bug 和建议，也欢迎提交 Pull Request。较大改动建议先通过 Issue 讨论方案。
 
 ### 开发环境
 
@@ -79,26 +79,26 @@ npm install
 ### 运行
 
 ```sh
-npm run desktop:update     # 打包并装进本机的 DSH Desktop，目前只支持 macOS
-npm run native:install     # 构建 iOS App 并装到 iPhone
-npm run android:install    # 构建安卓 App 并装进模拟器
+npm run desktop:update     # 构建并安装本机 DSH Desktop 插件（仅支持 macOS）
+npm run native:install     # 构建 iOS App 并安装至 iPhone
+npm run android:install    # 构建安卓 App 并安装至模拟器
 ```
 
-构建 iOS App 前，把 `native/ios/project.yml` 里的开发者团队和 Bundle ID 换成你自己的。
+构建 iOS App 前，在 `native/ios/project.yml` 中配置开发者团队和 Bundle ID。
 
-不用 `desktop:update` 时，运行 `npm run package:desktop`，再在 DSH 的「添加插件」里安装 `.local/release/` 下的 `dsh-dudu-<版本>.tgz`。
+手动安装插件时，执行 `npm run package:desktop` 生成安装包，并在 DSH 的「添加插件」中安装 `.local/release/dsh-dudu-<版本>.tgz`。
 
 ### 测试
 
 ```sh
 npm run typecheck
 npm test             # 单元测试
-npm run test:e2e     # 端到端测试，较慢
+npm run test:e2e     # 端到端测试
 ```
 
 ### 开发小组件
 
-小组件可由嘟嘟编写：嘟嘟会在家目录的 `widgets/` 下生成一个 `.mjs` 文件，随后小组件会出现在「编辑版面」的「添加小组件」中。编写方法参见 [WIDGETS.md](host/dudu-plugin/WIDGETS.md)。
+嘟嘟可在家目录的 `widgets/` 下生成 `.mjs` 小组件文件。生成的小组件显示在「编辑版面」的「添加小组件」中，格式说明参见 [WIDGETS.md](host/dudu-plugin/WIDGETS.md)。
 
 如需发布给其他用户，可将小组件制作成 DSH 插件，参见[小组件模板](examples/dudu-widget/README.md)（英文）。
 
