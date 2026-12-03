@@ -33,7 +33,7 @@ import java.text.DateFormat
 import java.time.*
 import java.util.Date
 
-enum class IssuePicker { Priority, Agent, Status, Due, Labels, Project, Parent, NewProject, LabelColor }
+enum class IssuePicker { Priority, Agent, Model, Status, Due, Labels, Project, Parent, NewProject, LabelColor }
 
 @Composable
 fun IssuePropertySheet(panel: Panel.EditIssue, state: UiState, model: DuduViewModel) {
@@ -152,9 +152,10 @@ fun IssuePickerFlow(root: IssuePicker, draft: IssueDraft, options: Options?, mod
         IssuePicker.Parent -> w("父事项")
         IssuePicker.NewProject -> w("新建项目")
         IssuePicker.LabelColor -> w("选择标签颜色")
+        IssuePicker.Model -> w("模型")
         else -> issuePropertyTitle(IssueProperty.valueOf(page.name))
     }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp)) {
             Text(title, Modifier.align(Alignment.Center), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             val confirms = page in listOf(IssuePicker.Due, IssuePicker.Labels)
@@ -203,9 +204,10 @@ fun IssuePickerFlow(root: IssuePicker, draft: IssueDraft, options: Options?, mod
         if (options == null && problem != null && !busy) TextButton(onClick = { actions.run {
             optionsChanged(model.issueOptions())
         } }) { Text(stringResource(R.string.retry)) }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp)) {
             InsetCard {
                 when (page) {
+                    IssuePicker.Model -> Unit
                     IssuePicker.Status -> options?.statuses.orEmpty().forEach { status ->
                         IssueChoiceRow(statusTitle(status), selected = status.id == draft.status, enabled = editable,
                             tag = "status-picker-option-${status.id}", icon = { IssueStatusMark(status) }) {
@@ -347,16 +349,18 @@ private fun PickerDivider() {
 
 @Composable
 fun IssueChoiceRow(title: String, subtitle: String? = null, selected: Boolean = false,
-    enabled: Boolean = true, tag: String = "", icon: @Composable () -> Unit, action: () -> Unit) {
+    enabled: Boolean = true, tag: String = "", icon: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null, action: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, onClick = action)
         .testTag(tag).semantics { this.selected = selected }.padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { icon() }
+        if (icon != null) Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { icon() }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .4f))
             subtitle?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         if (selected) Glyph(DuduGlyphs.check, size = 18)
+        trailing?.invoke()
     }
 }
 

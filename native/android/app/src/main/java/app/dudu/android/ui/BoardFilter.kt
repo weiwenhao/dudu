@@ -91,7 +91,7 @@ internal fun BoardFilterBar(scope: Scope, active: Boolean, open: () -> Unit, sel
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         for (option in Scope.entries) {
                             val selected = option == scope
-                            Box(Modifier.widthIn(min = if (option == Scope.All) 78.dp else 65.dp).heightIn(min = 48.dp)
+                            Box(Modifier.widthIn(min = 44.dp).heightIn(min = 48.dp)
                                 .testTag("scope-${option.wire}")
                                 .onGloballyPositioned { places[option] = it.positionInParent().x.roundToInt() to it.size.width }
                                 .clip(CircleShape)
@@ -231,8 +231,8 @@ internal fun BoardFilterSheet(
                 }
             },
         )
-        Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp)) {
-            SearchField(search, if (!choosing) w("添加筛选…") else w("筛选…"), tag = "board-filter-search",
+        if (choosing) Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp)) {
+            SearchField(search, w("筛选…"), tag = "board-filter-search",
                 prominent = true, containerColor = colors.surfaceContainerHighest, iconSize = 16, fontSize = 15) { search = it }
         }
         key(section) {

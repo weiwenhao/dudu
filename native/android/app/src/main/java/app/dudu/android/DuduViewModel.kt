@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.unit.IntRect
 import app.dudu.android.data.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -53,12 +54,14 @@ data class IssueDraft(
     val record: Long? = null,
     val photos: List<JSONObject> = emptyList(),
     val preparingPhotos: Boolean = false,
+    val selection: IssueModelSelection? = null,
 ) {
     val valid get() = !preparingPhotos && title.isNotBlank() && (agent == null || !project?.path.isNullOrBlank())
     fun params() = json("title" to title.trim(), "description" to description, "project" to project?.json(),
         "priority" to priority, "labels" to JSONArray(labels.toList())).apply {
         status?.let { put("status", it) }
         agent?.let { put("agent", it) }
+        if (agent != null) selection?.let { put("selection", it.json()) }
         dueAt?.let { put("dueAt", it) }; parent?.let { put("parent", it) }
         record?.let { put("record", it) }
         if (photos.isNotEmpty()) put("attachments", JSONArray(photos))
@@ -94,6 +97,7 @@ data class UiState(
     val preferences: JSONObject = json(),
     val conversationKey: String = "",
     val boardFilters: BoardFilters = BoardFilters(),
+    val boardDisplayProperties: BoardDisplayProperties = BoardDisplayProperties(),
     val computerUnavailable: Boolean = false,
     // Connection recovery must survive dismissing a panel or clearing its transient error.
     val connectionFailure: String? = null,
@@ -160,6 +164,8 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
     private val draftWrites = Mutex()
     private var inputRequestId: String? = null
     private val sendingDrafts = mutableMapOf<String, String>()
+    private val issueDrafts = mutableMapOf<Pair<String, String>, IssueDraft>()
+    private var issueDraftKey: Pair<String, String>? = null
     private val observedInputs = mutableSetOf<String>()
     private val sessions = mutableMapOf<String, Session>()
     private val cachedSessions = mutableMapOf<String, Session>()
@@ -236,9 +242,11 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                     // or a still-current pairing link. An upgrade must not hide that cache.
                     restoreHomes()
                     val filters = savedBoardFilters(computerId)
+                    val display = savedBoardDisplay(computerId)
                     val searched = savedSearchMemory(computerId)
                     mutable.update { it.copy(computer = data.getString("name"),
-                        home = cachedHome(it.scope), computerId = computerId, boardFilters = filters, searchMemory = searched) }
+                        home = cachedHome(it.scope), computerId = computerId, boardFilters = filters,
+                        boardDisplayProperties = display, searchMemory = searched) }
                     val endpoint = try { Endpoint.parse(link) } catch (error: Exception) {
                         DuduLog.record("connection.restore.fail", "warn", code = "INVALID_LINK",
                             detail = DuduLog.describe(error), at = DuduLog.place(error))
@@ -473,6 +481,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                 if (next != generation) return@launch
                 val cachedNavigation = vault.read("navigation-$id-${java.util.Locale.getDefault().language}")?.let { runCatching { JSONObject(it) }.getOrNull() } ?: json()
                 val keptFilters = savedBoardFilters(id)
+                val keptDisplay = savedBoardDisplay(id)
                 val keptSearch = savedSearchMemory(id)
                 if (next != generation) return@launch
                 mutable.update {
@@ -486,6 +495,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                     scope = if (it.computerId == id) it.scope else Scope.Active,
                     // …with the filter last chosen on it (nothing when none was kept).
                     boardFilters = if (it.computerId == id) it.boardFilters else keptFilters,
+                    boardDisplayProperties = if (it.computerId == id) it.boardDisplayProperties else keptDisplay,
                     searchMemory = if (it.computerId == id) it.searchMemory else keptSearch,
                     computers = allComputers, computerId = id, computerUnavailable = false,
                     connectionFailure = null, pairingRequired = false, pairingAttempt = retainedAttempt,
@@ -850,6 +860,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
             try { app.dudu.android.media.VideoPreviewStorage.remove(getApplication(), id) }
             catch (e: java.io.IOException) { DuduLog.failure("video.cache.remove.fail", e) }
             vault.delete(filtersName(id))
+            vault.delete(displayName(id))
             vault.delete(searchName(id))
             if (computerId == id) {
                 val previous = api
@@ -910,6 +921,24 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun savedBoardFilters(id: String) = vault.read(filtersName(id))?.let(BoardFilters::parse) ?: BoardFilters()
     private fun filtersName(id: String) = "board-filters-$id"
+
+    fun setBoardDisplay(project: Boolean? = null, priority: Boolean? = null) {
+        mutable.update {
+            it.copy(boardDisplayProperties = it.boardDisplayProperties.copy(
+                project = project ?: it.boardDisplayProperties.project,
+                priority = priority ?: it.boardDisplayProperties.priority))
+        }
+        val id = computerId.takeIf(String::isNotEmpty) ?: return
+        val properties = state.value.boardDisplayProperties
+        // Enter the vault's per-key lock in selection order so quick taps cannot save an older choice last.
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { vault.write(displayName(id), properties.saved()) }
+                .onFailure { DuduLog.failure("board.display.save.fail", it as? Exception ?: Exception(it)) }
+        }
+    }
+
+    private suspend fun savedBoardDisplay(id: String) = BoardDisplayProperties.parse(vault.read(displayName(id)))
+    private fun displayName(id: String) = "board-display-$id"
 
     /** The search page, empty (the magnifier on the board). A page that is open and was left for a conversation, a record or a task comes back as it was; this starts a new one. */
     fun openSearch() {
@@ -1061,21 +1090,46 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun editDraft(draft: IssueDraft) {
+        mutable.update {
+            val targetChanged = it.draft.agent != draft.agent || it.draft.project?.path != draft.project?.path
+            it.copy(draft = if (targetChanged) draft.copy(selection = null) else draft, problem = null)
+        }
+        issueDraftKey?.let { issueDrafts[it] = state.value.draft.copy(preparingPhotos = false) }
+    }
+
+    fun beginIssueDraft(seed: IssueDraft = IssueDraft()) {
+        val context = when {
+            seed.record != null -> "record/${seed.record}"
+            seed.parent != null -> "parent/${seed.parent}"
+            else -> "new"
+        }
+        val key = state.value.computerId to context
+        issueDraftKey = key
+        val draft = (issueDrafts[key] ?: seed).copy(preparingPhotos = false)
         mutable.update { it.copy(draft = draft, problem = null) }
+        show(Panel.Create)
+    }
+
+    fun discardIssueDraft() {
+        val current = state.value
+        if (current.busy || current.panel != Panel.Create) return
+        val cleared = IssueDraft(record = current.draft.record)
+        issueDraftKey?.let { issueDrafts[it] = cleared }
+        issueDraftKey = null
+        mutable.update { it.copy(panel = null, problem = null, draft = cleared) }
     }
 
     private fun loadOptions() = operation { client ->
         val result = client.options()
         mutable.update { current ->
             current.copy(options = result, draft = current.draft.copy(
-                status = current.draft.status ?: result.statuses.firstOrNull { it.isDefault }?.id))
+                status = current.draft.status ?: result.initialStatus?.id))
         }
     }
     fun reloadOptions() { loadOptions() }
     fun receiveIssueOptions(options: Options) { mutable.update {
-        // The default status, else the first, as the iPhone's form starts (an issue is not made without one).
         it.copy(options = options, problem = null, draft = it.draft.copy(
-            status = it.draft.status ?: (options.statuses.firstOrNull { status -> status.isDefault } ?: options.statuses.firstOrNull())?.id))
+            status = it.draft.status ?: options.initialStatus?.id))
     } }
     suspend fun issueOptions(): Options {
         val client = api ?: throw ApiFailure("CONNECTION_FAILED")
@@ -1121,18 +1175,19 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** The board's + : a new issue starts from an empty form every time, as the iPhone's sheet does (an abandoned draft is not kept). */
+    /** Closing a sheet keeps its values until that draft has been created. */
     fun newIssue() {
-        editDraft(IssueDraft())
-        show(Panel.Create)
+        beginIssueDraft()
     }
 
     /** `failed` is told when the computer did not make it: the form says 事项没能创建 and keeps what was typed, as the iPhone's does. */
     fun createIssue(failed: () -> Unit = {}) {
         val draft = state.value.draft
+        val key = issueDraftKey
         if (!draft.valid || state.value.busy) return
         operation(onFailure = { failed() }) { client ->
             client.request("issue.create", draft.params())
+            issueDrafts.remove(key)
             mutable.update { it.copy(panel = null, draft = IssueDraft()) }
             draft.record?.let(::inboxChanged)
             refresh()
@@ -1266,8 +1321,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addSubIssue(issue: Issue) {
-        editDraft(IssueDraft(parent = issue.id, project = issue.project))
-        show(Panel.Create)
+        beginIssueDraft(IssueDraft(parent = issue.id, project = issue.project))
     }
 
     fun assign(issue: Issue, project: Project, agent: String) {

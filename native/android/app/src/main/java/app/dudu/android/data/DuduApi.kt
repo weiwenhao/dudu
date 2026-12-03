@@ -51,7 +51,7 @@ object AppDeclaration {
      * `board.latest`: its chat rows are drawn as the plugin sends them, so it may be sent the owner's own last message as a row's preview and time (the newest message of either side).
      * `notifications.events`: it shows a `notification` event as a notification (its background connection, `DuduConnectionService`), where the iPhone is pushed by Apple.
      */
-    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note")
+    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models")
     @Volatile var version = ""
     @Volatile var build = ""
     fun json(): JSONObject = JSONObject().put("app", JSONObject().put("platform", "android").put("version", version).put("build", build))
@@ -255,7 +255,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
         "board.list", "catalog.get", "navigation.get", "plugins.list", "quota.get",
         "workspace.list", "session.list", "session.search", "session.page", "session.tool",
         "session.team", "session.jobs", "session.job.output", "session.changes", "session.diff",
-        "files.list", "files.read", "issue.get", "issue.options", "issue.parents", "issue.pick",
+        "files.list", "files.read", "issue.get", "issue.options", "issue.models", "issue.parents", "issue.pick",
         "inbox.list", "inbox.get", "tasks.list", "tasks.get", "tasks.options", "tasks.history",
         "settings.page", "settings.data", "assistant.todos", "assistant.reply.read",
     )
@@ -281,6 +281,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
             result.getJSONArray("labels").objects().map(Label::parse),
             providers.map { it.getString("id") }.distinct(),
             attachments = result.optBoolean("attachments"),
+            modelSelection = result.optBoolean("modelSelection"),
         )
     }
 

@@ -305,9 +305,8 @@ fun CollectorScreen(model: DuduViewModel, back: () -> Unit = model::backRoute,
                 null
             }
             val draft = result?.optJSONObject("draft")
-            model.editDraft(IssueDraft(title = draft?.optString("title") ?: record.optString("title"),
+            model.beginIssueDraft(IssueDraft(title = draft?.optString("title") ?: record.optString("title"),
                 description = draft?.optString("brief") ?: result?.optJSONObject("record")?.optString("text").orEmpty(), record = id))
-            model.show(Panel.Create)
         }
     }
     /** 打开事项: the issue's conversation, as the iPhone's `openIssueConversation(id:)`; an issue that has none opens nothing. */
@@ -532,9 +531,8 @@ fun RecordScreen(route: Route, model: DuduViewModel, back: () -> Unit = model::b
     fun complete() { if (!completing) model.inboxCompletions.complete(id) }
     fun create() {
         val item = record ?: listed ?: return
-        model.editDraft(IssueDraft(title = draft?.optString("title") ?: item.optString("title"),
+        model.beginIssueDraft(IssueDraft(title = draft?.optString("title") ?: item.optString("title"),
             description = draft?.optString("brief") ?: record?.optString("text").orEmpty(), record = id))
-        model.show(Panel.Create)
     }
     Page(w("收件箱"), { if (activeAction == null) back() }, nested = close != null,
         close = close?.let { action -> { if (activeAction == null) action() } }) {

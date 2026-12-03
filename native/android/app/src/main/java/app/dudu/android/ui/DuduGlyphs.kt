@@ -19,6 +19,7 @@ internal object DuduGlyphs {
     val remove = R.drawable.ic_circle_minus
     val check = R.drawable.ic_check
     val settings = R.drawable.ic_settings
+    val properties = R.drawable.ic_settings2
     val plugins = R.drawable.ic_layers
     val skills = R.drawable.ic_sparkles
     val schedule = R.drawable.ic_clock

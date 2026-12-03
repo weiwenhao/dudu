@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -121,11 +122,12 @@ private fun SheetHandle() {
 fun DuduSheet(dismiss: () -> Unit, containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     canDismiss: Boolean = true,
     showsConnectionToast: Boolean = false,
+    cornerRadius: Dp = 28.dp,
     content: @Composable ColumnScope.() -> Unit) {
     val guard = remember { SheetDismissGuard() }
     ModalBottomSheet(
         onDismissRequest = { if (canDismiss && !guard.blocked) dismiss() }, containerColor = containerColor,
-        tonalElevation = 0.dp, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        tonalElevation = 0.dp, shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true,
             confirmValueChange = { it != SheetValue.Hidden || canDismiss && !guard.blocked }),
         dragHandle = { SheetHandle() },
@@ -458,7 +460,7 @@ fun Confirm(title: String, body: String? = null, actions: Actions, dismiss: () -
 @Composable
 fun DuduConfirmation(title: String, body: String?, enabled: Boolean, dismiss: () -> Unit,
     confirm: () -> Unit, destructive: Boolean = true, error: String? = null, tag: String = "",
-    confirmLabel: String? = null, content: (@Composable ColumnScope.() -> Unit)? = null) {
+    confirmLabel: String? = null, dismissLabel: String? = null, content: (@Composable ColumnScope.() -> Unit)? = null) {
     Dialog(onDismissRequest = { if (enabled) dismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = enabled,
             dismissOnClickOutside = enabled)) {
@@ -477,7 +479,7 @@ fun DuduConfirmation(title: String, body: String?, enabled: Boolean, dismiss: ()
                     Button(onClick = dismiss, enabled = enabled, modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                         shape = RoundedCornerShape(50), colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f),
-                            contentColor = MaterialTheme.colorScheme.onSurface)) { Text(stringResource(R.string.cancel)) }
+                            contentColor = MaterialTheme.colorScheme.onSurface)) { Text(dismissLabel ?: stringResource(R.string.cancel)) }
                     Button(onClick = confirm, enabled = enabled,
                         modifier = Modifier.weight(1f).heightIn(min = 46.dp).testTag(tag),
                         shape = RoundedCornerShape(50), colors = ButtonDefaults.buttonColors(

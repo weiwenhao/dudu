@@ -36,7 +36,10 @@ data class Label(val id: Long, val name: String, val color: String? = null) {
     }
 }
 data class Options(val statuses: List<Status>, val projects: List<Project>, val labels: List<Label>,
-    val agents: List<String>, val attachments: Boolean = false)
+    val agents: List<String>, val attachments: Boolean = false, val modelSelection: Boolean = false) {
+    val initialStatus: Status? get() = statuses.firstOrNull { it.type == "in_progress" }
+        ?: statuses.firstOrNull { it.isDefault } ?: statuses.firstOrNull()
+}
 data class Issue(
     val id: Long, val ref: String?, val title: String, val agent: String?, val status: String,
     val statusType: String, val priority: String, val project: Project?, val description: String,
