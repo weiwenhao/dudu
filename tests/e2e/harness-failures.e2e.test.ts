@@ -193,7 +193,17 @@ for (const provider of ['codex', 'claude']) test(`manual ${provider} compaction 
     assert.equal(done.length, 1);
     assert.equal(done[0].data.kind, 'success');
     assert.equal(done[0].data.commandId, execution.commandId);
-    assert.deepEqual(events.filter((event: any) => event.type === 'user/message'), before.filter((event: any) => event.type === 'user/message'), 'the command adds no boss message or runtime context');
+    const previousMessages = before.filter((event: any) => event.type === 'user/message');
+    const messages = events.filter((event: any) => event.type === 'user/message');
+    assert.deepEqual(messages.slice(0, previousMessages.length), previousMessages);
+    const added = messages.slice(previousMessages.length);
+    if (provider === 'claude' && added.length === 1) {
+      // Claude can record the native slash command as a transcript echo.
+      assert.ok(added[0].data.id.startsWith(`dudu-native:claude:${nativeId}:`));
+      assert.deepEqual(added[0].data.content, [{ type: 'text', text: '/compact' }]);
+    } else {
+      assert.deepEqual(added, [], 'compaction adds no chat message or runtime context');
+    }
     assert.equal(events.filter((event: any) => event.type === 'compaction/summary').length, 0, 'native compaction does not replace the DSH mirror');
     const transcript = await nativeTranscript(provider, nativeId);
     assert.ok(transcript.some(record => provider === 'codex' ? record.type === 'compacted' : record.type === 'system' && record.subtype === 'compact_boundary'), 'the native history contains a real compaction receipt');
