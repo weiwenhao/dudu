@@ -34,6 +34,7 @@ struct DuduRootView: View {
     /// The subscription quota the gauge button at the top right of the board opens (read only when the sheet opens).
     @StateObject private var quota = QuotaModel()
     @State private var showsQuota = false
+    @State private var showsBoardProperties = false
     @State private var showsActivityMenu = false
     @State private var activityRequest: SessionActivityRequest?
     @State private var quickSheetRequest: AssistantQuickSheetState?
@@ -111,6 +112,9 @@ struct DuduRootView: View {
                         .presentationDetents([.height(QuotaSheet.Layout.height(for: quota.blocks))])
                         .presentationDragIndicator(.hidden)
                         .presentationBackground(ComposerAttachmentSheet.background)
+                }
+                .sheet(isPresented: $showsBoardProperties) {
+                    BoardDisplaySheet(board: board)
                 }
                 .sheet(item: $issueDetail, onDismiss: restoreQuickSheet) { issue in
                     IssueDetailSheet(issue: issue, board: board, store: store)
@@ -316,6 +320,7 @@ struct DuduRootView: View {
             tasks.reset()
             quota.reset()
             showsQuota = false
+            showsBoardProperties = false
             showsActivityMenu = false
             activityRequest = nil
             quickSheetRequest = nil
@@ -1082,7 +1087,7 @@ struct DuduRootView: View {
         }
     }
 
-    /// The board's two buttons in one glass capsule (owner, 2026-11-27, after the Lark search): the magnifier, and "···" with 新建事项 and 额度 in its menu (the system menu, as the conversation's).
+    /// The board's search and more menu share one glass capsule. Scheme B keeps 属性 in the native menu.
     private var boardTrailing: some View {
         HStack(spacing: 0) {
             searchButton
@@ -1123,6 +1128,7 @@ struct DuduRootView: View {
                 DuduLabel(L10n.text("事项"), icon: .plus, ink: 17)
             }
             .accessibilityIdentifier("board.new")
+            Divider()
             Button {
                 dismissKeyboard()
                 showsQuota = true
@@ -1130,6 +1136,14 @@ struct DuduRootView: View {
                 DuduLabel(L10n.text("额度"), icon: .quota, ink: 17)
             }
             .accessibilityIdentifier("board.quota")
+            Divider()
+            Button {
+                dismissKeyboard()
+                showsBoardProperties = true
+            } label: {
+                DuduLabel(L10n.text("属性"), icon: .properties, ink: 17)
+            }
+            .accessibilityIdentifier("board.properties")
         } label: {
             DuduIcon(.options, size: 22)
                 .foregroundStyle(DuduStyle.ink)

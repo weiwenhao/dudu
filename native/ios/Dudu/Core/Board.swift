@@ -147,12 +147,15 @@ final class BoardModel: ObservableObject {
 
     @Published private(set) var tab: BoardTab = .active
     @Published private(set) var filters = BoardFilters()
+    @Published private(set) var displayProperties = BoardDisplayProperties()
     @Published private(set) var filterStatuses: [IssueWorkflowStatus] = []
     @Published private(set) var states: [BoardTab: LoadState] = [:]
     @Published private(set) var deleting: Set<Int> = []
     @Published private(set) var conversationsByTab: [BoardTab: [BoardConversation]] = [:]
     @Published private(set) var pinOrder: [String] = []
     @Published private(set) var changing: Set<String> = []
+    /// Creation drafts outlive their sheets and remain associated with their original computer and source.
+    var creationDrafts: [IssueCreationDraftKey: IssueCreationDraft] = [:]
     var report: ((DuduToastMessage) -> Void)?
     /// When the board last asked the computer for its list (a push, the timer or a pull): the timer is a safety net, so it asks only when nothing has asked for a while.
     private(set) var lastRefreshAt = Date.distantPast
@@ -176,14 +179,16 @@ final class BoardModel: ObservableObject {
     private var visibleReads: [String: VisibleRead] = [:]
 
     private let filterStore: BoardFilterStore
+    private let displayStore: BoardDisplayStore
 
     init(
         storage: any DuduBoardStorage = FileBoardStorage.shared, wakeStore: any BoardWakeStore = KeychainVault(),
-        filterStore: BoardFilterStore = BoardFilterStore()
+        filterStore: BoardFilterStore = BoardFilterStore(), displayStore: BoardDisplayStore = BoardDisplayStore()
     ) {
         self.storage = storage
         self.wakeStore = wakeStore
         self.filterStore = filterStore
+        self.displayStore = displayStore
     }
 
     var state: LoadState { states[tab] ?? states[.all] ?? .loading }
@@ -237,6 +242,12 @@ final class BoardModel: ObservableObject {
         if let computerID { filterStore.remove(for: computerID) }
     }
 
+    func setDisplayProperties(project: Bool? = nil, priority: Bool? = nil) {
+        if let project { displayProperties.project = project }
+        if let priority { displayProperties.priority = priority }
+        if let computerID { displayStore.save(displayProperties, for: computerID) }
+    }
+
     /// Forget what was read: another computer has another board.
     func reset(for computerID: String?) {
         guard computerID != self.computerID else { return }
@@ -253,6 +264,7 @@ final class BoardModel: ObservableObject {
         filterStatuses = []
         // Each computer's board opens with the filter last chosen on it (nothing when none was kept).
         filters = computerID.map(filterStore.load) ?? BoardFilters()
+        displayProperties = computerID.map(displayStore.load) ?? BoardDisplayProperties()
         pinOrder = []
         changing = []
         AppNotifications.shared.setUnreadCount(0)
@@ -668,6 +680,13 @@ final class BoardModel: ObservableObject {
 
     func creationOptions(using store: DuduStore) async -> IssueCreationOptions? {
         await creationRequest(IssueCreationOptions.self, "issue.options", using: store)
+    }
+
+    func creationModels(agent: SessionAgent, project: IssueProject, using store: DuduStore) async -> IssueModelOptions? {
+        await creationRequest(IssueModelOptions.self, "issue.models", [
+            "agent": .string(agent.rawValue),
+            "project": .object(["name": .string(project.name), "path": .string(project.path ?? "")]),
+        ], using: store)
     }
 
     func update(_ issue: BoardIssue, patch: [String: JSONValue], using store: DuduStore) async -> BoardIssue? {

@@ -34,8 +34,8 @@ struct BoardFilterSheet: View {
     @FocusState private var isSearching: Bool
     @State private var category: BoardFilterCategory?
     @State private var search = ""
-    @State private var height: CGFloat = 492
-    @State private var detent: PresentationDetent = .height(492)
+    @State private var height: CGFloat = 446
+    @State private var detent: PresentationDetent = .height(446)
 
     private let rowHeight: CGFloat = 44
 
@@ -49,7 +49,8 @@ struct BoardFilterSheet: View {
         let contentHeight = category == nil ? 8 * rowHeight + 16
             : CGFloat(options.reduce(0) { $0 + $1.count }) * rowHeight
                 + (fields.count > 1 ? CGFloat(fields.count) * 32 - 8 : 0)
-        let fittedHeight = min(max(188, contentHeight + 124), max(188, DuduLayout.screenHeight * 0.79))
+        let searchHeight: CGFloat = category == nil ? 0 : 46
+        let fittedHeight = min(max(188, contentHeight + 78 + searchHeight), max(188, DuduLayout.screenHeight * 0.79))
 
         QuickSheetPage(
             title: category?.title ?? L10n.text("筛选"),
@@ -63,7 +64,7 @@ struct BoardFilterSheet: View {
             horizontalInset: DuduLayout.sidebarPadding,
             actions: {}
         ) {
-            searchBox
+            if category != nil { searchBox }
         } content: {
             if category == nil { categories(labels: labels) }
             else { choices(fields: fields, options: options) }
@@ -98,10 +99,10 @@ struct BoardFilterSheet: View {
                 .accessibilityHidden(true)
             TextField(
                 "", text: $search,
-                prompt: Text(category == nil ? L10n.text("添加筛选…") : L10n.text("筛选…"))
+                prompt: Text(L10n.text("筛选…"))
                     .foregroundStyle(DuduStyle.chatSecondary)
             )
-            .accessibilityLabel(category == nil ? L10n.text("添加筛选…") : L10n.text("筛选…"))
+            .accessibilityLabel(L10n.text("筛选…"))
             .textFieldStyle(.plain)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)

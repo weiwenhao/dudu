@@ -141,7 +141,7 @@ struct BoardView: View {
                     onRead: { Task { await board.toggleUnread(entry, using: store) } },
                     onPin: { Task { await board.setPinned(entry, using: store) } }
                 ) {
-                    BoardConversationRow(entry: entry, busy: busy(entry), onSubIssues: { issue in
+                    BoardConversationRow(entry: entry, busy: busy(entry), properties: board.displayProperties, onSubIssues: { issue in
                         revealed = nil
                         subIssues = issue
                     }) { open(entry, trace: $0) }

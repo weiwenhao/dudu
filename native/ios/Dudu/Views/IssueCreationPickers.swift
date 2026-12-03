@@ -1,9 +1,55 @@
 import SwiftUI
 
+struct IssueCreationModelPicker: View {
+    let models: [IssueModelChoice]
+    @Binding var selection: IssueModelSelection?
+    let chooseEffort: () -> Void
+    let finish: () -> Void
+    @State private var query = ""
+
+    private var shown: [IssueModelChoice] {
+        query.isEmpty ? models : models.filter { "\($0.name) \($0.id)".localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        IssueChoiceList(title: L10n.text("模型")) {
+            ForEach(shown) { model in
+                Button {
+                    if !model.matches(selection) { selection = model.selection }
+                    if model.efforts.isEmpty { finish() } else { chooseEffort() }
+                } label: {
+                    HStack(spacing: 12) {
+                        Text(model.name).font(.system(size: 15)).frame(maxWidth: .infinity, alignment: .leading)
+                        if model.matches(selection) { DuduIcon(.check, size: 18) }
+                        if !model.efforts.isEmpty { DuduIcon(.right, size: 16).foregroundStyle(DuduStyle.muted) }
+                    }
+                    .foregroundStyle(DuduStyle.ink)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .frame(minHeight: 48).contentShape(Rectangle())
+                }
+                .buttonStyle(DuduRowButtonStyle())
+                .accessibilityAddTraits(model.matches(selection) ? .isSelected : [])
+                if model.id != shown.last?.id { Divider().padding(.horizontal, 16) }
+            }
+            if shown.isEmpty {
+                Text(L10n.text("没有匹配的内容")).font(.system(size: 15)).foregroundStyle(DuduStyle.muted).padding(20)
+            }
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L10n.text("搜索"))
+    }
+}
+
+struct IssueCreationPageHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
+}
+
 /// The app's settings card and choice rows, inside the new-issue sheet's navigation stack.
 struct IssueChoiceList<Content: View>: View {
     let title: String
     @ViewBuilder var content: () -> Content
+    @State private var contentHeight: CGFloat = 0
+    @State private var topInset: CGFloat = 0
 
     var body: some View {
         ScrollView {
@@ -13,8 +59,13 @@ struct IssueChoiceList<Content: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .scrollDismissesKeyboard(.interactively)
+        .scrollBounceBehavior(.basedOnSize)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
+        .preference(key: IssueCreationPageHeightKey.self, value: contentHeight > 0 ? contentHeight + topInset : nil)
         .background(DuduStyle.canvas)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)

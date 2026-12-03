@@ -4,7 +4,7 @@ import UIKit
 
 enum DuduGlyph: CaseIterable {
     case menu, panel, camera, image, video, keyboard, microphone, voice
-    case plus, add, compose, close, remove, check, settings
+    case plus, add, compose, close, remove, check, settings, properties
     case plugins, skills, schedule, computer, account, options
     case message, queue, trace, context, team
     case down, up, right, select, reconnect, permission, model
@@ -54,6 +54,7 @@ enum DuduGlyph: CaseIterable {
         case .remove: return .circleMinus
         case .check: return .check
         case .settings: return .settings
+        case .properties: return .settings2
         case .plugins: return .layers
         case .skills: return .sparkles
         case .schedule: return .clock
