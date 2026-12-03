@@ -402,3 +402,50 @@ test('native process failure still ends a held root, while foreground shell and 
     await current.close();
   }
 });
+
+// A real DSH's own terminal tool (node-pty backed) once left a stale file descriptor behind that an unrelated
+// spawn collided with: "Could not start Claude: spawn EBADF" (owner, 2026-12-03). A transient, OS-level code is
+// retried with 1s, 2s, 4s, 8s, 16s, 32s, 64s backoff (owner: "这个没必要这么快重试吧") before the turn is told
+// the harness could not start; anything else never is.
+const SPAWN_BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 32000, 64000];
+
+test('a harness start retries a transient spawn failure and succeeds once the harness answers again', async () => {
+  const { session } = queueingSession();
+  let calls = 0;
+  const runtime = { session: async (..._args: unknown[]) => {
+    calls += 1;
+    if (calls <= 2) throw Object.assign(new Error('spawn EBADF'), { code: 'EBADF' });
+    return session;
+  } };
+  const waited: unknown[] = [];
+  const spawnRetryWait = async (ms: number) => { waited.push(ms); };
+  const handle = await startRun(session, { runtime, spawnRetryWait });
+  assert.equal(calls, 3, 'failed twice, succeeded on the third attempt');
+  assert.deepEqual(waited, SPAWN_BACKOFF_MS.slice(0, 2), 'the first two backoff waits between the three attempts, not a real timer');
+  await handle.close();
+});
+
+test('a harness start gives up after the full backoff, having tried once more than it waited', async () => {
+  const { session } = queueingSession();
+  let calls = 0;
+  const runtime = { session: async (..._args: unknown[]) => {
+    calls += 1;
+    throw Object.assign(new Error('spawn EBADF'), { code: 'EBADF' });
+  } };
+  const waited: unknown[] = [];
+  const spawnRetryWait = async (ms: number) => { waited.push(ms); };
+  await assert.rejects(startRun(session, { runtime, spawnRetryWait }), (error: any) => error.code === 'HARNESS_UNAVAILABLE');
+  assert.equal(calls, SPAWN_BACKOFF_MS.length + 1, 'the original attempt plus one per backoff wait');
+  assert.deepEqual(waited, SPAWN_BACKOFF_MS, 'the full 1s..64s backoff was used before giving up');
+});
+
+test('a harness start never retries a failure that is not a transient spawn code', async () => {
+  const { session } = queueingSession();
+  let calls = 0;
+  const runtime = { session: async (..._args: unknown[]) => {
+    calls += 1;
+    throw Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' });
+  } };
+  await assert.rejects(startRun(session, { runtime }), (error: any) => error.code === 'HARNESS_UNAVAILABLE');
+  assert.equal(calls, 1, 'a real configuration failure is reported at once, not retried');
+});

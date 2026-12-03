@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { AsyncQueue, abortReason, deferred } from './async.mjs';
 import { assertDirectory, harnessError, manualCompactionError } from './harness-bridge.mjs';
 import { inclusiveUsage, usageDelta } from './usage.mjs';
@@ -259,11 +260,34 @@ async function* drain(queue) {
   }
 }
 
+// A harness that fails to start with one of these codes (owner, 2026-12-03: a real DSH's own terminal tool, node-pty backed,
+// left a stale file descriptor behind that an unrelated spawn then collided with, "Could not start Claude: spawn EBADF")
+// usually starts fine a moment later: retried here, a few times with a short wait, before the turn is told it could not
+// start at all. Anything else (the CLI is not installed, no permission) is not this and is never retried.
+const SPAWN_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000, 32000, 64000];
+const TRANSIENT_SPAWN_CODES = new Set(['EBADF', 'EAGAIN', 'EMFILE', 'ENFILE']);
+function transientSpawnCode(error) {
+  if (typeof error?.code === 'string' && TRANSIENT_SPAWN_CODES.has(error.code)) return true;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return [...TRANSIENT_SPAWN_CODES].some((code) => message.includes(code));
+}
+// `wait` is the retry delay, real callers never give one; tests give an instant one instead of waiting on a real timer.
+async function startSession(runtime, installation, sessionOptions, signal, wait = sleep) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await runtime.session(installation, sessionOptions);
+    } catch (error) {
+      if (attempt >= SPAWN_RETRY_DELAYS_MS.length || error?.code === 'OAR_PROCESS_RECOVERY' || signal?.aborted || !transientSpawnCode(error)) throw error;
+      await wait(SPAWN_RETRY_DELAYS_MS[attempt], undefined, { signal });
+    }
+  }
+}
+
 /** OAR verifies native compaction completion; keep the writer until its process has actually closed. */
-export async function compactOarSession({ runtime, installation, sessionOptions, name, signal, autoAnswered = () => false }) {
+export async function compactOarSession({ runtime, installation, sessionOptions, name, signal, autoAnswered = () => false, spawnRetryWait }) {
   if (signal?.aborted) throw abortReason(signal);
   let session;
-  try { session = await runtime.session(installation, sessionOptions); }
+  try { session = await startSession(runtime, installation, sessionOptions, signal, spawnRetryWait); }
   catch (error) {
     if (signal?.aborted) throw abortReason(signal);
     if (error?.code === 'OAR_PROCESS_RECOVERY') throw harnessError('busy', 'HARNESS_BUSY');
@@ -314,7 +338,7 @@ export async function compactOarSession({ runtime, installation, sessionOptions,
 }
 
 /** One DSH turn on an OAR session. The conversation's native process is kept between turns (`OarResident`) and taken up again by the next. */
-export async function startOarRun({ runtime, installation, sessionOptions, prompt, images, normalizer, name, signal, queuesSteer = false, steering = true, followUpMs = FOLLOW_UP_MS, onRecord, observeSubagents, observedSubagents = [], onInput, onTasks, previous }) {
+export async function startOarRun({ runtime, installation, sessionOptions, prompt, images, normalizer, name, signal, queuesSteer = false, steering = true, followUpMs = FOLLOW_UP_MS, onRecord, observeSubagents, observedSubagents = [], onInput, onTasks, previous, spawnRetryWait }) {
   if (signal?.aborted) throw signal.reason ?? harnessError('The request was aborted.', 'ABORTED');
   let session;
   let resident = previous?.resident;
@@ -334,7 +358,7 @@ export async function startOarRun({ runtime, installation, sessionOptions, promp
         await resident.close();
         resident = undefined;
         reused = false;
-        session = await runtime.session(installation, sessionOptions);
+        session = await startSession(runtime, installation, sessionOptions, signal, spawnRetryWait);
       } else if (JSON.stringify(settings(resident.options)) !== JSON.stringify(settings(sessionOptions))) {
         // OAR's Claude throws ("busy") rather than answers for what only a new process can take (its folder, permission mode, tool exclusions): that is a
         // refusal as well. Since processes are kept between turns (2026-11-23) a changed access mode always comes this way; before, it failed the turn.
@@ -348,14 +372,14 @@ export async function startOarRun({ runtime, installation, sessionOptions, promp
           await resident.close();
           resident = undefined;
           reused = false;
-          session = await runtime.session(installation, sessionOptions);
+          session = await startSession(runtime, installation, sessionOptions, signal, spawnRetryWait);
         } else resident.options = { ...sessionOptions, env: resident.options.env };
       }
       if (resident) {
         normalizer = resident.normalizer;
         normalizer.reopen();
       }
-    } else session = await runtime.session(installation, sessionOptions);
+    } else session = await startSession(runtime, installation, sessionOptions, signal, spawnRetryWait);
   }
   catch (error) {
     resident?.finishTurn();
