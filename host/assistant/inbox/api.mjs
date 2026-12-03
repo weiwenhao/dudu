@@ -11,7 +11,8 @@
 //   done { id | ids } / delete { id | ids } / restore { id | ids }     one record, or up to 200 at once -> { outcome, changed, record? }
 //            The owner's marks, on a record that has no issue: dealt with by themselves (listed under Handled, no issue needed), wrong (in no
 //            list; the row is kept, so the same message is not collected again). `restore` takes a mark off: a deleted record is back where it was, a
-//            handled one is waiting again.
+//            handled one is waiting again, and one shared or made into an issue by mistake is unlinked and waiting again too — the issue it went to
+//            keeps its own note of it; `restore` never touches another issue's activity.
 //   share    { id | ids, issue, to?, note? }  to 'issue' (the default): adds the record to an open issue's activity as a note of the owner's.
 //            to 'session': appends it to the session of that issue as a message to its agent, with where it came from, when and what was around it
 //            (the issue needs an agent and a session: the same checks and the same note in its activity as the owner's own message to the agent);

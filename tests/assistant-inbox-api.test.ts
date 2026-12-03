@@ -133,6 +133,33 @@ test('sharing adds the record to an open issue\'s activity as the owner\'s note 
   assert.equal(api.execute('share', { id: 9999, issue: open.id }).code, 'unknown_record');
 });
 
+test('restore undoes a share or a new-issue made by mistake: unlinked and waiting again, the issue it went to keeps its own note of it', (t) => {
+  const { issues, api, ingest } = world(t);
+  const [a, b] = ingest('lark', [raw('a'), raw('b')]);
+  const wrong = issues.add({ title: '错的话题' }, { actor: 'owner' }).issue;
+  const right = issues.add({ title: '对的话题' }, { actor: 'owner' }).issue;
+
+  assert.equal(api.execute('share', { id: a.id, issue: wrong.id }).outcome, 'success');
+  const restored = api.execute('restore', { id: a.id });
+  assert.equal(restored.outcome, 'success');
+  assert.equal(restored.record.issue, null);
+  assert.deepEqual(ids(api.execute('list', { tab: 'todo' })).sort(), ['来信 a', '来信 b']);
+  assert.ok(issues.get(wrong.id).log.find((entry: any) => entry.kind === 'note'), 'the issue it was shared to by mistake keeps its own note; restore only unlinks this record');
+
+  const reshared = api.execute('share', { id: a.id, issue: right.id });
+  assert.equal(reshared.outcome, 'success');
+  assert.equal(reshared.record.issue.id, right.id, 'sharing again, to the right issue this time, now works');
+
+  // The same for a record made into its own new issue (link, not share): restore unlinks it just the same.
+  const made = api.execute('link', { id: b.id, issue: right.id });
+  assert.equal(made.outcome, 'success');
+  assert.deepEqual(ids(api.execute('list', { tab: 'todo' })), []);
+  const unmade = api.execute('restore', { id: b.id });
+  assert.equal(unmade.outcome, 'success');
+  assert.equal(unmade.record.issue, null);
+  assert.deepEqual(ids(api.execute('list', { tab: 'todo' })), ['来信 b']);
+});
+
 test('an unknown action and a body that is not an object are refused', async (t) => {
   const { api } = world(t);
   assert.equal(api.execute('nope', {}).code, 'unknown_action');
