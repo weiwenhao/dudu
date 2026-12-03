@@ -343,6 +343,7 @@ export function IssuesWidget({ request, onOpen, onOpenSession, onPreviewSession 
         {filterBar}
         {chat ? <Conversations
           request={request} home={home} scope={savedView ? tab : JSON.stringify({ tab: base })} listKey={JSON.stringify(homeQuery)}
+          properties={view.chatProperties}
           header={conversationHeader} controls={conversationControls} deletedIssue={deletedIssue} onOpen={onOpen}
           onChange={changeProperty} onAssign={assignCard} onDelete={(issue) => setDeleting([issue.id])}
           onAddSub={addSub} onDuplicate={duplicate} onRestart={restart} onPin={pin} pinning={pinning} search={{ open: searching, onClose: closeSearch }}
@@ -402,7 +403,7 @@ export function IssuesWidget({ request, onOpen, onOpenSession, onPreviewSession 
       <NewIssueDialog
         request={request}
         key={dialogKey} open={creating !== null} onOpenChange={(open) => { if (!open) setCreating(null); }} preset={creating?.preset} parent={creating?.parent} initial={creating?.initial}
-        onCreate={async (fields) => { const result = await request('issues/add', { fields }); if (result?.outcome === 'success') refresh(); return result; }}
+        onCreate={async (fields, selection) => { const result = await request('issues/add', { fields, ...(selection ? { selection } : {}) }); if (result?.outcome === 'success') refresh(); return result; }}
       />
       {filterMenu}
     </section>

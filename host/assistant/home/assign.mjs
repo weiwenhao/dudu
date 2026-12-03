@@ -143,6 +143,7 @@ export function createAssignment({ issues, agentSessions, snapshotOf = () => nul
     const initial = issues.initialAttachments(id);
     if (initial.outcome !== 'success' || initial.items.length && !attachmentsOf) return refuse(issue, 'Issue attachment is unavailable.');
     const started = await agentSessions.start({ issue, agent, firstMessage: text, cwd, access, model: said.model,
+      selection: said.selection ?? issues.initialSelection?.(id),
       ...(initial.items.length ? { attachments: (sessionId) => attachmentsOf(issue, { data: { attachments: initial.items } }, sessionId) } : {}) });
     if (started.outcome !== 'success') return refuse(issue, started.message, started);
 
@@ -184,10 +185,10 @@ export function createAssignment({ issues, agentSessions, snapshotOf = () => nul
     return agentSessions.setAccess(current.session, access);
   });
 
-  async function onAssign(issue) {
+  async function onAssign(issue, options) {
     if (!issue) return;
     if (!AGENTS[issue.agent]) { closeOthers(issue.id, null); return; } // the agent was taken away: its session goes with it
-    const work = guard('A session could not be started', () => start(issue));
+    const work = guard('A session could not be started', () => start(issue, options));
     // The page waits for this answer; a DSH that is slow to start a session does not hold it for long, the start goes on.
     await Promise.race([work, sleep(waitMs, undefined, { ref: false })]);
   }

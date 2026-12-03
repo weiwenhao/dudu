@@ -33,6 +33,7 @@ import { isHarness } from './dist/providers/catalog.mjs';
 import { permissionOf } from './dist/providers/permission.mjs';
 import { createIssues } from './dist/assistant/issues/index.mjs';
 import { createIssuesApi, ISSUE_ACTIONS } from './dist/assistant/issues/api.mjs';
+import { issueModels } from './dist/assistant/issues/models.mjs';
 import { createIssueAttachmentApi } from './dist/assistant/issues/attachments.mjs';
 import { sourceOf } from './dist/assistant/issues/source.mjs';
 import { createInboxApi, INBOX_ACTIONS } from './dist/assistant/inbox/api.mjs';
@@ -350,7 +351,8 @@ async function startIssues(ctx, folder, assignment = {}) {
   };
   const api = createIssuesApi({
     issues,
-    onAssign: (issue) => assignment.onAssign?.(issue),
+    onAssign: (issue, options) => assignment.onAssign?.(issue, options),
+    onModels: (params) => assignment.issueModels?.(params) ?? { outcome: 'error', code: 'unavailable' },
     onReply: async (issue, text) => assignment.onReply?.(await assignment.loadIssueSession?.(issue) ?? issue, text),
     onResume: async (issue) => assignment.onResume?.(await assignment.loadIssueSession?.(issue) ?? issue),
     onChange: (issue) => ['done', 'canceled'].includes(issue.statusType ?? issue.status) ? assignment.closeFor?.(issue) : assignment.onAssign?.(issue),
@@ -420,14 +422,14 @@ async function startAssignment(ctx, folder, assignment) {
     historyFacts: assignment.historyFacts,
     hidden: (id) => assignment.links?.removed(id),
     nativeDefaults: async (agent, { cwd, model }) => {
-      if (agent !== 'claude') return null;
-      const driver = assignment.sources?.().find((source) => source.id === 'claude')?.driver;
+      const driver = assignment.sources?.().find((source) => source.id === agent)?.driver;
       if (!driver?.configuration) return null;
-      const configured = await driver.configuration({ cwd, ...(model && model !== 'default' ? { model } : {}) });
+      const configured = await driver.configuration({ cwd, timeoutMs: 2400, ...(model && model !== 'default' ? { model } : {}) });
       // The DSH workspace envelope no longer removes Bash. Claude's own saved mode evaluates the operation.
-      return { model: model ?? configured.model, effort: configured.effort, access: 'workspace-write' };
+      return { model: model ?? configured.model, effort: configured.effort, ...(agent === 'claude' ? { access: 'workspace-write' } : {}) };
     },
   });
+  assignment.issueModels = (params) => issueModels(dsh, params);
   const titles = await step('assignment.titles.create', () => createSessionTitles({ issues: assignment.issues, dsh, file: join(folder, 'assistant', 'session-titles.json') }));
   // DSH lists the models of the harnesses the first time it is asked, which takes a moment; the first issue given to an agent need not wait.
   void dsh.models().catch(() => {});

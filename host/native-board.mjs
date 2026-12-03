@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { HARNESS_IDS } from './providers/catalog.mjs';
 import { createWithAttachments } from './assistant/issues/create-with-attachments.mjs';
+import { validIssueSelection } from './assistant/issues/models.mjs';
 import { understands } from './native-client.mjs';
 import { SEARCH_SCOPES } from './assistant/home/search.mjs';
 import { validSearchFilters } from './assistant/home/search-filters.mjs';
@@ -52,7 +53,7 @@ const FORWARD_NOTE = 'inbox.forward-note';
 // A row is { id, ref, title, agent, sessionState, deepSleep?, status, statusType, priority, project?, dueAt?, updatedAt, sessionId? }; a card is the inbox's own
 // (inbox/api.mjs). An answer that is not a success keeps its `outcome`, `code` and `message`: the app says it failed in its own words.
 export const NATIVE_BOARD_METHODS = Object.freeze([
-  'board.list', 'board.pin', 'board.read', 'issue.get', 'issue.delete', 'issue.update', 'issue.assign', 'issue.open', 'issue.pick', 'issue.options', 'issue.parents', 'issue.project.create', 'issue.label.create', 'issue.create',
+  'board.list', 'board.pin', 'board.read', 'issue.get', 'issue.delete', 'issue.update', 'issue.assign', 'issue.open', 'issue.pick', 'issue.options', 'issue.models', 'issue.parents', 'issue.project.create', 'issue.label.create', 'issue.create',
   'inbox.list', 'inbox.get', 'inbox.read', 'inbox.mark', 'inbox.share', 'inbox.complete', 'inbox.forward',
   'search.query',
 ]);
@@ -131,7 +132,7 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
   const askInbox = async (action, body) => (inbox ? inbox(action, body) : unavailable());
   const shortText = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 
-  async function options() {
+  async function options(_params, context) {
     const [statuses, labels, folders] = await Promise.all([
       askIssues('statuses', {}), askIssues('labels', {}), projects ? projects.list() : unavailable(),
     ]);
@@ -143,6 +144,7 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
       labels: (labels.labels ?? []).map(({ id, name, color }) => ({ id, name, color })),
       projects: (folders.projects ?? []).map(({ name, path }) => ({ name, path })),
       ...(pictures?.available() ? { attachments: true } : {}),
+      ...(understands(context?.client, 'issues.models') ? { modelSelection: true } : {}),
     };
   }
 
@@ -311,6 +313,7 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
     if (!title) fail('BAD_REQUEST');
     if (params.description !== undefined && typeof params.description !== 'string') fail('BAD_REQUEST');
     if (params.record !== undefined && !positive(params.record)) fail('BAD_REQUEST');
+    if (!validIssueSelection(params.selection, params.agent)) fail('BAD_REQUEST');
     const attached = pictureList(params.attachments);
     const fields = { title, ...(params.description?.trim() ? { brief: text(params.description, MAX_DESCRIPTION).trim() } : {}) };
     if (params.status !== undefined) {
@@ -355,12 +358,12 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
       try { kept = await pictures.save(attached); } catch { fail('INVALID_ATTACHMENT'); }
     }
     const made = await createWithAttachments({
-      fields,
-      add: (fields) => askIssues('add', { fields }),
+      fields, selection: params.selection,
+      add: (fields, selection) => askIssues('add', { fields, ...(selection ? { selection } : {}) }),
       prepare: kept.length ? (issue) => askIssues('message', {
         id: issue.id, text: '', attachmentIds: pictures.stage(issue.id, kept), initial: true, requestId: randomUUID(),
       }) : undefined,
-      assign: (id, agent) => askIssues('assign', { id, agent }),
+      assign: (id, agent, selection) => askIssues('assign', { id, agent, ...(selection ? { selection } : {}) }),
     });
     if (!succeeded(made) || !made.issue) return problem(made);
     if (params.record !== undefined) await askInbox('link', { id: params.record, issue: made.issue.id });
@@ -455,6 +458,7 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
     'board.read': (params, context) => home ? home.read(params, fail, context?.source) : unavailable(),
     'board.list': list, 'issue.get': get, 'issue.delete': remove, 'issue.update': update, 'issue.assign': assign, 'issue.open': open, 'issue.pick': pick,
     'issue.options': options, 'issue.parents': parents, 'issue.project.create': createProject, 'issue.label.create': createLabel, 'issue.create': create,
+    'issue.models': (params) => askIssues('models', { agent: params.agent, project: params.project }),
     'inbox.list': inboxList, 'inbox.get': inboxGet, 'inbox.read': inboxRead, 'inbox.mark': inboxMark,
     'inbox.share': (params) => inboxShare(params), 'inbox.complete': inboxComplete, 'inbox.forward': inboxForward,
     'search.query': searchQuery,

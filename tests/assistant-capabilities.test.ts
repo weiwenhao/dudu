@@ -61,7 +61,12 @@ test('all product command contracts are discoverable with schemas, including set
   }
   for (const operation of ['home/pin', 'home/read', 'search/query', 'inbox/read', 'projects/create', 'providers/save', 'sessions/model', 'sessions/queue',
     'sessions/team', 'sessions/jobs', 'sessions/job-stop', 'sessions/restart', 'sessions/catalog', 'sessions/answer', 'sessions/fork',
-    'assistant/conversation-settings', 'issues/attachment-upload', 'phone/revoke']) assert.ok(operations.has(operation), operation);
+    'assistant/conversation-settings', 'issues/attachment-upload', 'issues/models', 'phone/revoke']) assert.ok(operations.has(operation), operation);
+  for (const operation of ['issues/add', 'issues/assign']) {
+    const contract = await call('dudu_capabilities', { operation });
+    assert.deepEqual(contract.parameters.properties.selection.required, ['provider', 'model']);
+    assert.equal(contract.parameters.properties.selection.properties.reasoningEffort.type, 'string');
+  }
 
   const status = await execute('issues/status-add', { fields: { name: '排期', category: 'unstarted' } });
   assert.equal(status.outcome, 'success');

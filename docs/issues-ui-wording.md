@@ -995,3 +995,8 @@ Lucide `ListTodo`。复用原有导航图标的尺寸、颜色、线宽和圆角
 | 搜不到时 | **没有匹配的内容** | **No matching results** | 图上的字（`searchPage.noResults`）。 |
 | 点了一个范围、没输入也没选筛选时 | **输入关键词或使用筛选查找会话** / **…查找信息** / **…查找任务** | **Enter a keyword or use filters to find sessions** / **…information** / **…tasks** | 图上的字（`searchPage.hint`）。 |
 | 搜索失败时（只在桌面，一行加重试） | **搜索失败** | **Search failed** | **中文已通过审核**。主人（2026-11-27）说原来的「搜索没能完成」太口语化；现在照 App 里「压缩失败」「上传失败」「处理失败」的写法。手机、安卓用各自已有的失败字。 |
+
+
+## 2026-12-03 新建事项的放弃确认
+
+主人在本次设计审核中确定的中文是「放弃创建」「内容将被清空」「继续」「放弃」，均无末尾标点。Desktop、iOS 和安卓使用同一套文案。英文对应 Discard draft / This draft will be cleared / Continue / Discard。选择放弃清空草稿，下一次从同一入口打开显示空白表单。同时补齐会话搜索、置顶、颜色、状态配置、回答问题和会话菜单的英文翻译。

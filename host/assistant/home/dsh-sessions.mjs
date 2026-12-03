@@ -259,7 +259,7 @@ export function createDshSessions(ctx, { hidden = () => false, nativeDefaults, c
 
     async models() {
       const catalog = await service('sessionController').modelCatalog();
-      return { default: catalog.default, groups: catalog.groups.map((group) => ({ id: group.id, models: group.models.map((model) => ({ id: model.id })) })) };
+      return catalog;
     },
 
     /** A session in the workspace of `cwd` (the workspace is made when there is none), named `title` in the sidebar. */

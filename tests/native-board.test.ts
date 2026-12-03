@@ -39,7 +39,7 @@ const GROUPS = (answer: any) => Object.fromEntries(answer.groups.map((group: any
 test('the phone can ask for every one of these methods, and the bridge knows them', () => {
   for (const method of NATIVE_BOARD_METHODS) assert.ok(NATIVE_METHODS.includes(method), method);
   assert.deepEqual([...NATIVE_BOARD_METHODS], [
-    'board.list', 'board.pin', 'board.read', 'issue.get', 'issue.delete', 'issue.update', 'issue.assign', 'issue.open', 'issue.pick', 'issue.options', 'issue.parents', 'issue.project.create', 'issue.label.create', 'issue.create',
+    'board.list', 'board.pin', 'board.read', 'issue.get', 'issue.delete', 'issue.update', 'issue.assign', 'issue.open', 'issue.pick', 'issue.options', 'issue.models', 'issue.parents', 'issue.project.create', 'issue.label.create', 'issue.create',
     'inbox.list', 'inbox.get', 'inbox.read', 'inbox.mark', 'inbox.share', 'inbox.complete', 'inbox.forward',
     'search.query',
   ]);

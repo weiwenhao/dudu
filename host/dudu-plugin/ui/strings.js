@@ -4,20 +4,21 @@ import { localized } from './lib/locale.mjs';
 import { compileDiagnostics } from './lib/diagnostics.mjs';
 import { TEXT as CONNECTOR_TEXT } from '../../assistant/connectors/text.mjs';
 
-// Owner-approved color names, 2026-11-10. Keep these exact reviewed names in both
-// locales until English names are reviewed too; Color and Default already exist.
+// Owner-approved Chinese color names, 2026-11-10.
 const NEEDS_YOU_COLORS = {
   mist: '雾蓝', indigo: '靛蓝', teal: '青绿', mauve: '灰紫', 'rose-gray': '玫瑰灰', slate: '蓝灰', gold: '金色',
   blue: '亮蓝', violet: '电光紫', orange: '鲜橙', rose: '玫红', green: '墨绿', graphite: '石墨黑',
 };
 
 // Current-conversation find proposal approved by the owner, 2026-11-17.
-// Keep the reviewed Chinese wording in both locales until English wording is reviewed.
 const CONVERSATION_FIND = { label: '搜索当前会话', empty: '无匹配', previous: '上一处', next: '下一处' };
 
 const en = {
-  conversationFind: CONVERSATION_FIND,
-  needsYouColors: NEEDS_YOU_COLORS,
+  conversationFind: { label: 'Search this conversation', empty: 'No matches', previous: 'Previous match', next: 'Next match' },
+  needsYouColors: {
+    mist: 'Mist blue', indigo: 'Indigo', teal: 'Teal', mauve: 'Mauve', 'rose-gray': 'Rose gray', slate: 'Slate', gold: 'Gold',
+    blue: 'Bright blue', violet: 'Electric violet', orange: 'Bright orange', rose: 'Rose', green: 'Forest green', graphite: 'Graphite black',
+  },
   // Scheduled-task modal design approved by the owner, 2026-11-10.
   // NEW: targets.new/existing, kinds.weekly/monthly/interval/cron, delivery.delivering/failed/uncertain await review (docs/issues-ui-wording.md).
   // NEW (2026-11-11): runFailed, in front of the reason when a run of a task of 嘟嘟 failed (its line in 嘟嘟's conversation); it awaits the owner's review. 嘟嘟 as a provider is the brand word, not a new one.
@@ -76,7 +77,7 @@ const en = {
     completed: { all: 'All', day: 'Past day', week: 'Past week', month: 'Past month', none: 'None' },
     listOptions: 'List options', showEmptyGroups: 'Show empty groups',
     boardOptions: 'Board options', showEmptyColumns: 'Show empty columns',
-    properties: 'Display properties',
+    properties: 'Properties',
     property: { id: 'ID', status: 'Status', agent: 'Agent', priority: 'Priority', project: 'Project', labels: 'Labels', dueDate: 'Due date', source: 'Source', created: 'Created', updated: 'Updated' },
     reset: 'Reset',
   },
@@ -128,6 +129,7 @@ const en = {
   newIssue: {
     title: 'New issue', description: 'Create an issue with a title and an optional description.', titlePlaceholder: 'Issue title', briefPlaceholder: 'Add description…',
     cancel: 'Cancel', create: 'Create issue', failed: 'Could not create the issue',
+    discardTitle: 'Discard draft', discardBody: 'This draft will be cleared', keep: 'Continue', discard: 'Discard',
   },
   // NEW: ticking rows for a bulk change, and the bar that appears.
   bulk: { toolbar: 'Bulk actions', selected: (count) => `${count} selected`, clear: 'Clear selection', select: (label) => `Select ${label}`, selectAll: 'Select all' },
@@ -198,7 +200,7 @@ const en = {
     setParent: 'Set parent issue…', removeParent: 'Remove parent', searchParent: 'Search issues…', progress: (done, total) => `${done}/${total}`, noMatch: 'No issues found',
     createFailed: 'Could not create the sub-issue',
   },
-  newIssue2: { more: 'More', parent: 'Parent issue' },
+  newIssue2: { more: 'More', parent: 'Parent issue', searchModels: 'Search models' },
   // NEW: Linear's Copy submenu (2026-11-05): the words are Linear's; what each puts on the clipboard is in issues/copy.js.
   copy: {
     menu: 'Copy', title: 'Copy title', markdown: 'Copy issue as Markdown', everything: 'Copy everything as Markdown', branch: 'Copy git branch name', prompt: 'Copy as prompt', duplicate: 'Make a copy…',
@@ -270,7 +272,7 @@ const en = {
     statuses: {
       title: 'Status', name: 'Name', description: 'Description', color: 'Color', create: 'Create', add: (category) => `Add status to ${category}`,
       // Owner approved the Chinese preview on 2026-11-10; English wording awaits review.
-      icon: '状态图标', progress: '完成度',
+      icon: 'Status icon', progress: 'Progress',
       options: 'Status options', reorder: 'Reorder', moveUp: 'Move up', moveDown: 'Move down', makeDefault: 'Set as default', moveIssues: 'Move issues to',
       categories: { backlog: 'Backlog', unstarted: 'Unstarted', started: 'Started', completed: 'Completed', canceled: 'Canceled' },
       errors: {
@@ -398,7 +400,7 @@ const en = {
     actions: { tasks_create: 'Task created', tasks_update: 'Task updated', tasks_pause: 'Task paused', tasks_resume: 'Task resumed', tasks_duplicate: 'Task duplicated', tasks_run: 'Run now', tasks_delete: 'Task deleted', issues_add: 'Issue added', issues_update: 'Issue updated', issues_assign: 'Issue assigned', issues_complete: 'Issue completed', issues_cancel: 'Issue canceled', memory_remember: 'Remembered', memory_forget: 'Forgotten', connector_register: 'Connector added', collector_register: 'Collector added', dashboard_add: 'Widget added', dashboard_remove: 'Widget removed', dashboard_reset: 'Layout restored' },
   },
   attachments: { download: 'Download', copyImage: 'Copy image', copyLink: 'Copy link' }, // NEW: issue attachment controls, pending wording review
-  issuePin: { on: '置顶', off: '取消置顶' }, // Owner-supplied wording; no unreviewed English translation.
+  issuePin: { on: 'Pin', off: 'Unpin' },
   noAgent: 'No agent',
   today: 'Today',
   // NEW: the hint shown when the mouse rests on a due date (the doc asks for date and days left or overdue).
@@ -478,7 +480,7 @@ const zh = {
     reverse: (what) => `反转${what}`, recency: '已完成事项按最近更新排序', completedIssues: '已完成事项',
     completed: { all: '全部', day: '过去一天', week: '过去一周', month: '过去一个月', none: '不显示' },
     listOptions: '列表选项', showEmptyGroups: '显示空分组', boardOptions: '看板选项', showEmptyColumns: '显示空列',
-    properties: '显示属性', property: { id: '编号', status: '状态', agent: '智能体', priority: '优先级', project: '项目', labels: '标签', dueDate: '截止日期', source: '来源', created: '创建时间', updated: '更新时间' }, reset: '重置',
+    properties: '属性', property: { id: '编号', status: '状态', agent: '智能体', priority: '优先级', project: '项目', labels: '标签', dueDate: '截止日期', source: '来源', created: '创建时间', updated: '更新时间' }, reset: '重置',
   },
   collapse: (name) => `折叠${name}`, expand: (name) => `展开${name}`,
   detail: {
@@ -515,7 +517,11 @@ const zh = {
     sessionDropped: '指定的会话不可用，已开启新会话',
     urgentNeedsRule: 'TRIAGE.md 没有紧急规则，优先级按影响和工作量判断。', // NEW
   },
-  newIssue: { title: '新建事项', description: '填写标题，可补充描述。', titlePlaceholder: '事项标题', briefPlaceholder: '添加描述…', cancel: '取消', create: '创建事项', failed: '事项没能创建' },
+  newIssue: {
+    title: '新建事项', description: '填写标题，可补充描述。', titlePlaceholder: '事项标题', briefPlaceholder: '添加描述…',
+    cancel: '取消', create: '创建事项', failed: '事项没能创建',
+    discardTitle: '放弃创建', discardBody: '内容将被清空', keep: '继续', discard: '放弃',
+  },
   bulk: { toolbar: '批量操作', selected: (n) => `已选 ${n} 条`, clear: '取消选择', select: (label) => `选择 ${label}`, selectAll: '全选' },
   toast: {
     markedDone: '已标记为完成', status: (name) => `状态已改为${name}`, priority: (name) => `优先级已改为${name}`,
@@ -572,7 +578,7 @@ const zh = {
     setParent: '设置父事项…', removeParent: '移除父事项', searchParent: '搜索事项…', progress: (done, total) => `${done}/${total}`, noMatch: '没有找到事项',
     createFailed: '子事项没能创建',
   },
-  newIssue2: { more: '更多', parent: '父事项' },
+  newIssue2: { more: '更多', parent: '父事项', searchModels: '搜索模型' },
   // NEW: 复制菜单（2026-11-05，参照 Linear），待主人审核。
   copy: {
     menu: '复制', title: '复制标题', markdown: '复制事项为 Markdown', everything: '复制全部内容为 Markdown', branch: '复制 Git 分支名', prompt: '复制为提示词', duplicate: '复制一份…',

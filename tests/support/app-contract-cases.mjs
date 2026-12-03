@@ -26,9 +26,17 @@ export async function sampleResponses(root) {
   ]);
   // The search page's request (added 2026-11-27): a plugin older than it has no such module, and then there is no case to record.
   const searching = await load('host/assistant/home/search.mjs').then((module) => module, () => null);
+  const modelChoices = await load('host/assistant/issues/models.mjs').then((module) => module, () => null);
   const issues = createIssues({ file: ':memory:', now: () => NOW, sessionState: () => 'idle' });
   try {
-    const api = createIssuesApi({ issues });
+    const api = createIssuesApi({ issues, onModels: modelChoices ? (params) => modelChoices.issueModels({
+      models: async () => ({
+        default: { provider: 'claude', model: 'sonnet' },
+        groups: [{ id: 'claude', models: [{ id: 'sonnet', name: 'Sonnet', reasoning: {
+          efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high',
+        } }] }],
+      }),
+    }, params) : undefined });
     const ask = (action, body) => api.execute(action, body);
     const collectors = () => ({ resolve: () => ({ outcome: 'success', collectors: [{ id: 'lark', name: '飞书', via: { id: 'lark-cli', via: 'lark' } }] }) });
     const inbox = createInboxApi({ issues, collectors, now: () => NOW, forward: async () => ({ outcome: 'success' }), fill: async () => ({ outcome: 'success', added: 0 }) });
@@ -45,6 +53,7 @@ export async function sampleResponses(root) {
     const board = createNativeBoard({
       issues: ask, inbox: (action, body) => inbox.execute(action, body),
       home: { list: (...args) => home.list(...args), pin: (...args) => home.pin(...args), read: (...args) => home.read(...args) }, search, fail,
+      projects: { list: async () => ({ outcome: 'success', projects: [{ name: 'Dudu', path: '/project/dudu' }] }) },
     });
     const project = { name: 'Dudu', path: '/project/dudu' };
     const assigned = issues.add({ title: 'Assigned', brief: 'A description', project, agent: 'claude', session: 'dsh:one' }).issue;
@@ -111,6 +120,10 @@ export async function sampleResponses(root) {
       'session.team': await activity.dispatch('session.team', { id: 'parent' }),
       'board.list (the chat list)': await board.dispatch('board.list', { layout: 'chat', tab: 'all', filterData: true }),
       'issue.get': await board.dispatch('issue.get', { id: assigned.id }),
+      ...(modelChoices ? {
+        'issue.options (model selection)': await board.dispatch('issue.options', {}, { client: { capabilities: ['issues.models'] } }),
+        'issue.models': await board.dispatch('issue.models', { agent: 'claude', project }),
+      } : {}),
       'inbox.list': await board.dispatch('inbox.list', { tab: 'todo' }),
       'inbox.get': await board.dispatch('inbox.get', { id: record.id }),
       'issue.pick (forwarding)': forwardTargets,

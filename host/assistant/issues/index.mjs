@@ -50,6 +50,7 @@ import { createLabels } from './labels.mjs';
 import { createLinks } from './links.mjs';
 import { createInbox } from '../inbox/store.mjs';
 import { progressSentence } from './summary.mjs';
+import { validIssueSelection } from './models.mjs';
 
 export { SESSION_ACTIVITY_STATES, ISSUE_SESSION_STATES, SchemaTooNew };
 export const STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'canceled'];
@@ -565,10 +566,10 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
   }
 
   function context(meta) {
-    const { actor, reason, groupId } = meta ?? {};
+    const { actor, reason, groupId, selection } = meta ?? {};
     return {
       actor: check('actor', text(100, true), actor ?? defaultActor), reason: check('reason', text(2000), reason ?? ''),
-      groupId: check('groupId', nullable(text(100)), groupId), at: now(),
+      groupId: check('groupId', nullable(text(100)), groupId), at: now(), selection,
     };
   }
 
@@ -658,12 +659,19 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     if ('parent' in fields && (fields.parent ?? null) !== (row.parent_id ?? null)) checkParent(id, fields.parent);
     const next = settle(current, fields, ctx);
     const { before, after } = diff(current, next);
-    if (!Object.keys(after).length) return noOp('Nothing changed.', { issue: toIssue(row) });
+    if (!Object.keys(after).length) {
+      if (action !== 'assign' || !ctx.selection) return noOp('Nothing changed.', { issue: toIssue(row) });
+      addLog(id, ctx, { kind: 'assign', data: { agent: next.agent, session: next.session, selection: ctx.selection, projectPath: next.project?.path } });
+      return success({ issue: toIssue(row), eventId: addEvent(ctx, action, id, null, null) });
+    }
     updateRow(id, after, ctx.at);
     if ('title' in after || 'brief' in after || 'outcome' in after) reindex(id, next);
     if ('session' in after) trackSessions(id, next, ctx.at);
     const eventId = addEvent(ctx, action, id, before, after);
-    for (const entry of logEntries(before, after, next, ctx.reason, isFinished)) addLog(id, ctx, entry);
+    for (const entry of logEntries(before, after, next, ctx.reason, isFinished)) {
+      if (action === 'assign' && entry.kind === 'assign' && ctx.selection) entry.data = { ...entry.data, selection: ctx.selection, projectPath: next.project?.path };
+      addLog(id, ctx, entry);
+    }
     return success({ issue: toIssue(loadRow(id)), eventId });
   }
 
@@ -677,6 +685,7 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
   function add(input, meta) {
     const ctx = context(meta);
     const fields = parseIssueFields(input ?? {}, ctx.actor);
+    if (!validIssueSelection(ctx.selection, fields.agent)) throw new Invalid('The model must belong to the assigned agent.');
     if (!fields.title) throw new Invalid('title is required', 'Call again with a title.');
     return write(() => {
       const next = settle(BLANK, { status: workflow.defaultId(), ...fields }, ctx);
@@ -694,6 +703,7 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
       // An issue the owner typed themselves has no origin to record; created_at and source already say it.
       if (next.source !== OWNER || next.sourceRef || ctx.reason) addLog(id, ctx, { kind: 'source', text: ctx.reason, data: { source: next.source, sourceRef: next.sourceRef } });
       if (next.ask) addLog(id, ctx, { kind: 'blocked', text: next.ask });
+      if (ctx.selection) addLog(id, ctx, { kind: 'assign', data: { agent: next.agent, session: next.session, selection: ctx.selection, projectPath: next.project?.path } });
       return success({ issue: toIssue(loadRow(id)), eventId });
     });
   }
@@ -701,6 +711,7 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
   function assign(rawId, input) {
     const { agent, session, project, ...meta } = input ?? {};
     if (agent === undefined) throw new Invalid('agent is required (null un-assigns)');
+    if (!validIssueSelection(meta.selection, agent)) throw new Invalid('The model must belong to the assigned agent.');
     const current = fieldsOf(loadRow(parseId(rawId)));
     return change(rawId, { agent, session: session ?? (current.agent === agent ? current.session : null), ...(project === undefined ? {} : { project }) }, 'assign', meta);
   }
@@ -1103,6 +1114,12 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     onChange(listener) { changeListeners.add(listener); return () => changeListeners.delete(listener); },
     titleRevision: (id) => stmt("SELECT id, at FROM issue_events WHERE issue_id = ? AND (action = 'add' OR json_type(after, '$.title') IS NOT NULL) ORDER BY id DESC LIMIT 1").get(parseId(id)),
     sessionStart: (id, key) => parseJson(stmt("SELECT data FROM issue_log WHERE issue_id = ? AND kind = 'session' AND actor = 'dudu' AND json_extract(data, '$.key') = ? AND json_extract(data, '$.provider') IS NOT NULL ORDER BY id LIMIT 1").get(parseId(id), key)?.data),
+    initialSelection(rawId) {
+      const id = parseId(rawId);
+      const issue = fieldsOf(loadRow(id));
+      const saved = parseJson(stmt("SELECT data FROM issue_log WHERE issue_id=? AND kind='assign' ORDER BY id DESC LIMIT 1").get(id)?.data);
+      return saved?.agent === issue.agent && saved.projectPath === issue.project?.path ? saved.selection : undefined;
+    },
     relayNote(id, entryId) {
       const row = stmt("SELECT * FROM issue_log WHERE issue_id = ? AND id = ? AND kind = 'note'").get(parseId(id), entryId);
       return row ? { id: row.id, at: row.at, actor: row.actor, kind: row.kind, text: row.text, data: parseJson(row.data) } : null;

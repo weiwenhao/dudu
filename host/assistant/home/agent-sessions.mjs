@@ -48,6 +48,7 @@
 //     anyone, in DSH's own window as well
 
 import { HARNESS_IDS, harnessName } from '../../providers/catalog.mjs';
+import { validIssueSelection } from '../issues/models.mjs';
 
 export const ACCESS_MODES = Object.freeze(['read-only', 'workspace-write', 'danger-full-access']);
 // The agents the issues name, and what each is to DSH: the harnesses are routes of their own, DeepSeek is DSH's own model.
@@ -214,22 +215,34 @@ export function createAgentSessions({ dsh, now = Date.now, log = console } = {})
   });
 
   // --- the operations ---------------------------------------------------------------------------------------------------
-  async function start({ issue, agent, firstMessage, cwd, access, model, title, attachments = [] } = {}) {
+  async function start({ issue, agent, firstMessage, cwd, access, model, selection, title, attachments = [] } = {}) {
     if (!AGENTS[agent]) return clarify(`"${agent}" is not an agent. The agents are: ${Object.keys(AGENTS).join(', ')}.`);
     if (typeof firstMessage !== 'string' || !firstMessage.trim()) return clarify('firstMessage must not be empty.', 'Write what the agent is to do.');
     if (firstMessage.length > TEXT_MAX) return clarify(`firstMessage must be at most ${TEXT_MAX} characters.`);
     if (!absolute(cwd)) return clarify('cwd must be the full path of a folder.', 'Give the folder the session is to work in.');
     if (access != null && !ACCESS_MODES.includes(access)) return clarify(`"${access}" is not an access mode. The modes are: ${ACCESS_MODES.join(', ')}.`);
+    if (!validIssueSelection(selection, agent)) return { outcome: 'needs_clarification', code: 'invalid_model' };
 
     let catalog;
     let defaults;
     try {
       catalog = await dsh.models();
-      defaults = await dsh.defaults?.(agent, { cwd, model });
+      defaults = await dsh.defaults?.(agent, { cwd, model: selection?.model ?? model });
     } catch (error) { return failure(error, 'DSH could not read the agent configuration; try again.'); }
     access ??= defaults?.access ?? 'read-only';
-    const chosen = modelFor(agent, catalog, model ?? defaults?.model);
-    if (chosen && defaults?.effort) chosen.reasoningEffort = defaults.effort;
+    let chosen;
+    if (selection) {
+      const available = catalog.groups.find((group) => group.id === selection.provider)?.models.some((item) => item.id === selection.model);
+      chosen = available ? { provider: selection.provider, model: selection.model } : null;
+    } else {
+      chosen = modelFor(agent, catalog, model ?? defaults?.model);
+    }
+    const selectedModel = catalog.groups.find((group) => group.id === chosen?.provider)?.models.find((item) => item.id === chosen.model);
+    const effort = selection?.reasoningEffort ?? defaults?.effort ?? selectedModel?.reasoning?.defaultEffort;
+    if (selection?.reasoningEffort && !selectedModel?.reasoning?.efforts?.some((level) => level.id === selection.reasoningEffort)) {
+      return { outcome: 'needs_clarification', code: 'invalid_model' };
+    }
+    if (chosen && effort && (!selection && !selectedModel?.reasoning || selectedModel?.reasoning?.efforts?.some((level) => level.id === effort))) chosen.reasoningEffort = effort;
     if (!chosen) {
       return {
         outcome: 'error', message: `${AGENTS[agent]} is not available${model ? ` with the model "${model}"` : ''}.`,
