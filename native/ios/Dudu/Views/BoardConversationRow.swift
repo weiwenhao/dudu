@@ -66,17 +66,19 @@ struct BoardConversationRow: View {
                 BoardConversationAvatar(entry: entry, size: BoardHomeLayout.avatarSize)
                 VStack(alignment: .leading, spacing: BoardHomeLayout.lineSpacing) {
                     HStack(spacing: 6) {
-                        if properties.priority, let issue = entry.issue {
-                            IssuePriorityIcon(priority: IssuePriority(rawValue: issue.priority) ?? .none)
+                        HStack(spacing: 4) {
+                            if properties.priority, let issue = entry.issue {
+                                IssuePriorityIcon(priority: IssuePriority(rawValue: issue.priority) ?? .none)
+                            }
+                            BoardConversationTitle(
+                                title: entry.isAssistant ? L10n.text("嘟嘟") : entry.title,
+                                parent: entry.issue?.parent
+                            )
+                                .font(.system(size: 17))
+                                .foregroundStyle(DuduStyle.ink)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        BoardConversationTitle(
-                            title: entry.isAssistant ? L10n.text("嘟嘟") : entry.title,
-                            parent: entry.issue?.parent
-                        )
-                            .font(.system(size: 17))
-                            .foregroundStyle(DuduStyle.ink)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         if entry.receivedAt > 0 {
                             Text(receivedTime)
                                 .font(.system(size: 14))

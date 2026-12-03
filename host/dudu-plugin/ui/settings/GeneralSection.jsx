@@ -80,7 +80,7 @@ function PetGroup({ request, onChanged }) {
       <Group title={G.pet}>
         {[['enabled', G.showPet], ['doubleSpace', G.doubleSpace], ['voice', G.holdSpace]].map(([key, title]) => (
           <Row key={key} as="label" title={title} className="cursor-pointer">
-            <Switch checked={data.settings.pet[key]} onCheckedChange={(checked) => change({ pet: { [key]: checked } })} disabled={saving} aria-label={title} />
+            <Switch size="sm" checked={data.settings.pet[key]} onCheckedChange={(checked) => change({ pet: { [key]: checked } })} disabled={saving} aria-label={title} />
           </Row>
         ))}
         {problem && <Row block><Problem>{problem}</Problem></Row>}
@@ -96,7 +96,7 @@ function DeepSleepRow({ request }) {
   return (
     <>
       <Row as="label" title={G.deepSleep} className="cursor-pointer">
-        <Switch checked={value.value.settings.deepSleep !== false} onCheckedChange={(checked) => change({ deepSleep: checked })} disabled={saving} aria-label={G.deepSleep} />
+        <Switch size="sm" checked={value.value.settings.deepSleep !== false} onCheckedChange={(checked) => change({ deepSleep: checked })} disabled={saving} aria-label={G.deepSleep} />
       </Row>
       {problem && <Row block><Problem>{problem}</Problem></Row>}
     </>

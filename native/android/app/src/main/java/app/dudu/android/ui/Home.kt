@@ -393,7 +393,7 @@ internal fun ConversationRow(row: Conversation, busy: Boolean, onClick: () -> Un
                 Row(Modifier.height(BoardLayout.titleLineHeight.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (properties.priority && issue != null) {
                         IssuePriorityMark(issue.priority)
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(4.dp))
                     }
                     BoardConversationTitle(if (row.id == "assistant") stringResource(R.string.dudu) else row.title, issue?.parent,
                         17.sp, 22.sp, Modifier.weight(1f), highlight)

@@ -174,6 +174,9 @@ export function Conversations({ request, home, scope, listKey, header, controls,
     {search?.open && !compact && <SearchPage request={request} selected={selected} onOpen={open} badge={badge} menu={menu} onOpenIssue={onOpen} onClose={search.onClose} />}
     {search?.open && compact && <CloseSearch onClose={search.onClose} />}
   </>}>
-    {selectedIssue && services && <IssueConversation key={selectedIssue.id} issue={selectedIssue} request={request} services={services} />}
+    {selectedIssue && services ? <IssueConversation key={selectedIssue.id} issue={selectedIssue} request={request} services={services} />
+      : !home.value && <div role="status" className="flex flex-1 items-center justify-center gap-2 text-muted-foreground">
+        <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />{T.shell.loading}
+      </div>}
   </ConversationSplit>;
 }

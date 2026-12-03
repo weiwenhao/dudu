@@ -36,7 +36,7 @@ function ToggleLine({ label, checked, onChange, disabled }) {
   return (
     <div className="flex h-9 items-center justify-between px-2 text-sm">
       <span>{label}</span>
-      <Switch checked={checked} onCheckedChange={onChange} aria-label={label} disabled={disabled} />
+      <Switch size="sm" checked={checked} onCheckedChange={onChange} aria-label={label} disabled={disabled} />
     </div>
   );
 }

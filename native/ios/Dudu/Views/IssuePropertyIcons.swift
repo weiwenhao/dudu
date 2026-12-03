@@ -72,7 +72,7 @@ struct IssuePriorityIcon: View {
                 context.fill(Path(ellipseIn: CGRect(x: 7, y: 10, width: 2, height: 2)), with: .color(.white))
             } else {
                 let level = priority == .high ? 3 : priority == .medium ? 2 : priority == .none ? 0 : 1
-                let ink = priority == .none ? Color(issueHex: "dcdee2")! : DuduStyle.muted
+                let ink = priority == .none ? Color(issueHex: "dcdee2")! : DuduStyle.chatSecondary
                 for (index, x) in [2.0, 6.5, 11.0].enumerated() {
                     let height = Double(5 + index * 3)
                     let bar = Path(roundedRect: CGRect(x: x, y: 14 - height, width: 3, height: height), cornerRadius: 1)
