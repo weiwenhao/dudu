@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { AsyncQueue, abortReason, deferred } from './async.mjs';
+import { AsyncQueue, abortReason, deferred, withAbort } from './async.mjs';
 import { assertDirectory, harnessError, manualCompactionError } from './harness-bridge.mjs';
 import { inclusiveUsage, usageDelta } from './usage.mjs';
 import { OarResident } from './oar-resident.mjs';
@@ -342,6 +342,10 @@ export async function startOarRun({ runtime, installation, sessionOptions, promp
   if (signal?.aborted) throw signal.reason ?? harnessError('The request was aborted.', 'ABORTED');
   let session;
   let resident = previous?.resident;
+  // An acknowledged stop can still end the native process. Keep the new input
+  // on the DSH side until the old turn or process has actually finished.
+  const pendingStop = resident?.alive ? resident.session.waitForStop?.() : undefined;
+  if (pendingStop) await (signal ? withAbort(pendingStop, signal) : pendingStop);
   if (resident && !resident.alive) resident = undefined;
   let reused = Boolean(resident);
   try {
