@@ -15,6 +15,7 @@ import { isIntakeSession } from './assistant/home/intake-session.mjs';
 import { createBoardWake } from './native-board-wake.mjs';
 import { createWakeLog } from './wake-log.mjs';
 import { understands } from './native-client.mjs';
+import { RELAY_SERVER, createRelayClient, readRelaySettings, relayServerUrl, writeRelaySettings } from './relay-client.mjs';
 
 const MAX_ADDRESSES = 32;
 const DEFAULT_PORT = 3170;
@@ -48,6 +49,7 @@ export async function createDuduControl({
   resolveLanAddress = localAddress,
   probeAddress = probeNativeAddress,
   nativeServerFactory = createNativeServer,
+  createRelay = createRelayClient,
   legacyKeyPath = join(folder, 'pairing-key'),
 }) {
   await mkdir(folder, { recursive: true, mode: 0o700 });
@@ -122,13 +124,23 @@ export async function createDuduControl({
     legacySecureCookie = stored.mode === 'public';
   }
   const devices = await createPairingStore({ folder, legacySecureCookie, legacyKeyPath });
+  // Relay (docs/relay.md): off until the owner switches it on in 手机控制. Its server is the project's, written in the plugin and the apps; `relay.json` (`server`) can name another, which nothing in the
+  // interface offers and which only an app built for it understands.
+  const relaySettings = await readRelaySettings(folder);
+  let relayEnabled = relaySettings.enabled;
+  let relayAddress = RELAY_SERVER;
+  for (const candidate of [process.env.DUDU_RELAY_SERVER, relaySettings.server]) {
+    if (!candidate) continue;
+    try { relayServerUrl(candidate); relayAddress = candidate; break; } catch { /* not a server that may be dialled */ }
+  }
+  let server;
+  const relayClient = createRelay({ folder, server: relayAddress, forwardPort: () => server?.relayPort?.(), log: (what, error) => console.warn(`[dudu] Relay ${what}: ${error?.message ?? error}`) });
   const navigation = await createNavigationStore({ folder });
   let notifications;
   let bridge;
   let httpPages;
   let dispatch;
   let settings = { name: hostname().slice(0, 80) || 'DSH', addresses: [] };
-  let server;
   try {
     notifications = await createNativeNotifications({
       folder, devices, source: collectorNotifications, enabled: collectorNotificationsEnabled,
@@ -148,6 +160,7 @@ export async function createDuduControl({
       onDisconnect: bridge?.closeConnection,
       httpHandler: httpPages?.handle,
       runRequest,
+      relayInfo,
       capabilities: bridge ? ['web.pages', ...(httpPages ? ['web.http'] : [])] : [],
     });
   } catch (error) {
@@ -202,6 +215,53 @@ export async function createDuduControl({
         .map((url) => ({ kind: config.addressKinds?.[url] ?? connectionKind(url), url })),
     ];
   }
+  function relayInfo() {
+    if (!relayEnabled) return null;
+    const hostId = relayClient.hostId();
+    return hostId ? { hostId } : undefined;
+  }
+  const relayView = () => ({ enabled: relayEnabled, status: relayEnabled ? relayClient.status() : 'off', ...relayInfo() });
+  const broadcastRoutes = () => {
+    const relayRoute = relayInfo();
+    server.broadcast(
+      'routes.changed',
+      {
+        addresses: connectionRoutes(),
+        ...(relayRoute?.hostId ? { relay: relayRoute } : {}),
+        ...(relayRoute !== undefined ? { relayEnabled: Boolean(relayRoute?.hostId) } : {}),
+      },
+      (connection) => understands(connection.client, 'relay'),
+    );
+  };
+  let relaying = Promise.resolve();
+  /** Switch Relay on or off (the switch of 手机控制, and `phone/relay` for Dudu): one at a time, remembered in `relay.json`. */
+  const setRelay = (enabled) => {
+    const operation = relaying.then(async () => {
+      if (typeof enabled !== 'boolean') throw new Error('配置格式不正确。');
+      if (enabled === relayEnabled) return state();
+      try {
+        if (enabled) {
+          await server.startRelayListener();
+          await relayClient.ready();
+          await writeRelaySettings(folder, { enabled: true, ...(relaySettings.server ? { server: relaySettings.server } : {}) });
+          relayEnabled = true;
+          relayClient.start();
+        } else {
+          relayEnabled = false;
+          relayClient.stop();
+          await server.stopRelayListener();
+          await writeRelaySettings(folder, { enabled: false, ...(relaySettings.server ? { server: relaySettings.server } : {}) });
+        }
+        broadcastRoutes();
+      } catch (error) {
+        console.warn(`[dudu] Relay could not be switched ${enabled ? 'on' : 'off'}: ${error?.message ?? error}`);
+        throw new Error('配置暂时无法保存，请稍后重试。');
+      }
+      return state();
+    });
+    relaying = operation.catch(() => {});
+    return operation;
+  };
   const state = () => {
     const automatic = lanAddress();
     return {
@@ -211,6 +271,7 @@ export async function createDuduControl({
       routes: connectionRoutes(),
       port: server.port,
       devices: devices.list(),
+      relay: relayView(),
     };
   };
   const save = (value) => {
@@ -218,11 +279,20 @@ export async function createDuduControl({
     const operation = saving.then(async () => {
       await persistSettings(next);
       settings = next;
+      broadcastRoutes();
       return state();
     });
     saving = operation.catch(() => {});
     return operation;
   };
+
+  if (relayEnabled) {
+    // It was on at the last run: connect again. A failure here only means Relay is not up yet (it is tried again, relay-client.mjs); it never stops the phone control from starting.
+    relaying = (async () => {
+      try { await server.startRelayListener(); await relayClient.ready(); relayClient.start(); broadcastRoutes(); }
+      catch (error) { console.warn(`[dudu] Relay could not be started: ${error?.message ?? error}`); }
+    })();
+  }
 
   return {
     server,
@@ -230,6 +300,7 @@ export async function createDuduControl({
     navigation,
     state,
     save,
+    setRelay,
     boardChanged: () => boardChanges.changed(),
     boardSessionChanged: (id, attention) => boardChanges.sessionChanged(id, attention),
     /** A reply or a question nobody has read: told to the phones that are away, as a notice that also wakes their App (native-board-announce.mjs). */
@@ -253,8 +324,11 @@ export async function createDuduControl({
       }
       await save(next);
       const routes = connectionRoutes(next);
-      const code = await devices.issue({ address, addresses: routes, name: next.name });
-      return { ...code, svg: renderPairingSvg(code.url), name: next.name, addresses: routes };
+      let relayHostId;
+      if (relayEnabled) { try { relayHostId = await relayClient.ready(); } catch { /* no key: the link is made without Relay */ } }
+      const code = await devices.issue({ address, addresses: routes, name: next.name, relay: relayHostId });
+      // The page is told that Relay is part of the code, never its address: a route with no `url`.
+      return { ...code, svg: renderPairingSvg(code.url), name: next.name, addresses: [...routes, ...(relayHostId ? [{ kind: 'relay' }] : [])] };
     },
     async handle(action, request) {
       try {
@@ -279,6 +353,9 @@ export async function createDuduControl({
             headers: { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
           });
         }
+        if (action === 'relay') {
+          return Response.json(await setRelay(body?.enabled), { headers: { 'cache-control': 'no-store' } });
+        }
         if (action === 'revoke') {
           if (typeof body.id !== 'string') throw new Error('请选择要撤销的设备。');
           await devices.revoke(body.id);
@@ -293,6 +370,8 @@ export async function createDuduControl({
     },
     async close() {
       await saving;
+      await relaying;
+      relayClient.close();
       boardChanges.close();
       boardWake.close();
       stopNotificationEvents();

@@ -3,6 +3,7 @@
 // `sampleResponses(root)` builds each answer with the plugin under `root/host`, over small fixed fixtures, so the same cases can be run against the plugin of a released
 // app (`scripts/record-app-contract.mjs <old checkout>` writes its shapes into tests/fixtures/app-contract-*-shapes.json) and against the plugin of today
 // (tests/native-app-contract.test.ts): whatever the old plugin answered, the new one must still answer, as a superset. Values do not matter, only which keys are there and of what type.
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -16,6 +17,40 @@ export function shapeOf(value, path = '', out = new Set()) {
   if (Array.isArray(value)) for (const item of value) shapeOf(item, `${path}[]`, out);
   else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) shapeOf(item, path ? `${path}.${key}` : key, out);
   return out;
+}
+
+async function sampleNativeHTTP(load) {
+  const { createNativeServer } = await load('host/native-server.mjs');
+  const token = 't'.repeat(43);
+  const server = await createNativeServer({
+    host: '127.0.0.1', port: 0, computer: { id: 'computer', name: 'Computer' },
+    pairingStore: { authenticate: async (value) => value === token ? 'phone' : undefined, proof: () => '' },
+    dispatch: async () => ({}),
+    relayInfo: () => ({ hostId: 'abcdefghijklmnop' }),
+  });
+  try {
+    async function post(route, body, relayAddress) {
+      const response = await fetch(`${relayAddress ?? server.address}/api/v1/${route}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-dudu-request-id': randomUUID(),
+          ...(relayAddress ? { 'x-dudu-relay-mode': 'images' } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      return response.json();
+    }
+    const responses = {};
+    if (server.startRelayListener) {
+      const relayAddress = `http://127.0.0.1:${await server.startRelayListener()}`;
+      responses['connect (Relay images)'] = await post('connect', { capabilities: ['relay', 'relay.images'] }, relayAddress);
+      server.broadcast('routes.changed', { addresses: [{ kind: 'lan', url: 'http://192.0.2.20:3170' }], relayEnabled: false });
+      responses['events (routes.changed)'] = await post('events', { cursor: 0, waitMs: 0 }, relayAddress);
+    }
+    return responses;
+  } finally {
+    await server.close();
+  }
 }
 
 export async function sampleResponses(root) {
@@ -117,6 +152,7 @@ export async function sampleResponses(root) {
     const forwardContext = { client: { capabilities: ['inbox.forward-note'] } };
     const forwardTargets = await board.dispatch('issue.pick', { withSession: true }, forwardContext);
     return {
+      ...await sampleNativeHTTP(load),
       'session.team': await activity.dispatch('session.team', { id: 'parent' }),
       'board.list (the chat list)': await board.dispatch('board.list', { layout: 'chat', tab: 'all', filterData: true }),
       'issue.get': await board.dispatch('issue.get', { id: assigned.id }),

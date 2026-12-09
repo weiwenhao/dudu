@@ -434,8 +434,16 @@ const en = {
     guideInstallBefore: 'On iOS, search the App Store for “', guideAppName: 'Dudu - Multi-Agent Assistant',
     guideInstallAfter: '”, or install the latest version through TestFlight. On Android, install the apk from GitHub Release.',
     guideOpen: 'Open Dudu and tap “Scan pairing code”', guideScan: 'Tap “Generate QR code” at the top right and scan it with Dudu',
-    guideNetwork: 'When the phone and the computer are on the same network, pair over the LAN address; otherwise add a public address under “Connection addresses” first.',
+    guideNetwork: 'When the phone and the computer are on the same network, pair over the LAN address; otherwise add a public address under “Connection addresses” first, or turn on Relay.',
     scanHint: 'Tap “Scan pairing code” and point it at the QR code below',
+    // NEW (2026-12-09, updated 2026-12-10): Relay, the card of Phone control that lets the phone reach this computer from any network (docs/relay.md). The Chinese is approved by the owner
+    // (`.local/designs/relay-desktop-confirm-2026-12-10/boards/board-v4.png`), the English is the agent's. Its address is not shown anywhere.
+    relay: 'Relay', relayIntro: 'A free relay server that lets the phone connect to Dudu on this computer at any time',
+    relayConnecting: 'Connecting…', relayConnected: 'Connected',
+    relayConfirmTitle: 'Turn on Relay?', relayConfirmBody: 'Data goes via Dudu’s relay server. Text only, no images or videos',
+    relayTurnOn: 'Turn on',
+    // NEW (2026-12-10): delete confirmation for manually added connection addresses in Phone control (`.local/designs/public-address-delete-2026-12-10/boards/board-v1.png`, option B; Chinese title and body approved).
+    removeRouteTitle: 'Confirm deletion', removeRouteBody: (address) => `Remove ${address}`,
   },
 };
 
@@ -753,8 +761,15 @@ const zh = {
     guideInstallBefore: 'iOS 在 App Store 搜索「', guideAppName: 'Dudu-多智能体协作助手',
     guideInstallAfter: '」，也可以通过 TestFlight 安装最新版；安卓从 GitHub Release 安装 apk。',
     guideOpen: '打开嘟嘟，点「扫描配对码」', guideScan: '点右上角的「生成二维码」，用嘟嘟扫描',
-    guideNetwork: '手机和电脑在同一个网络时，用内网地址配对；不在同一个网络，请先在「连接地址」里添加公网地址。',
+    guideNetwork: '手机和电脑在同一个网络时，用内网地址配对；不在同一个网络，请先在「连接地址」里添加公网地址，或开启 Relay。',
     scanHint: '点「扫描配对码」，对准下面的二维码',
+    // NEW (2026-12-09, updated 2026-12-10), see the English
+    relay: 'Relay', relayIntro: '免费中继服务器，让手机可以随时连接到这台电脑的 Dudu',
+    relayConnecting: '正在连接…', relayConnected: '已连接',
+    relayConfirmTitle: '确认开启', relayConfirmBody: '数据将经过 Dudu 的中继服务器，只支持文字，不支持图片和视频',
+    relayTurnOn: '开启',
+    // NEW (2026-12-10), see the English
+    removeRouteTitle: '确认删除', removeRouteBody: (address) => `将移除 ${address}`,
   },
 };
 

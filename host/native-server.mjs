@@ -6,7 +6,8 @@ import { networkInterfaces } from 'node:os';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { NATIVE_METHODS } from './native-bridge.mjs';
-import { cleanClient } from './native-client.mjs';
+import { cleanClient, understands } from './native-client.mjs';
+import { NATIVE_PAGE_METHODS } from './native-pages.mjs';
 
 const API = '/api/v1';
 const ROUTES = Object.freeze({
@@ -31,6 +32,21 @@ const IDLE_TIMEOUT_MS = 2 * 60_000;
 const LIVE_WINDOW_MS = 45_000;
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NONCE = /^[A-Za-z0-9_-]{16,128}$/;
+// Relay's loopback listener always excludes files, video and DSH pages. Only the authenticated
+// tunnel's image mode can enable the existing native image readers and inline photo uploads.
+const RELAY_MAX_REQUEST_BYTES = 1024 * 1024;
+const RELAY_BLOCKED_METHODS = new Set(['session.file', 'file.upload', ...NATIVE_PAGE_METHODS]);
+const RELAY_IMAGE_METHODS = new Set(['session.attachment', 'assistant.reply.image']);
+
+function refusesRelayRPC(method, params, images) {
+  if (RELAY_BLOCKED_METHODS.has(method)) return true;
+  if (RELAY_IMAGE_METHODS.has(method)) return !images || params.kind === 'video';
+  if (method === 'assistant.forward' && Array.isArray(params.files) && params.files.length > 0) return true;
+  if (['session.send', 'assistant.forward', 'issue.create'].includes(method) && Array.isArray(params.attachments)) {
+    return params.attachments.some((item) => !images || item?.receiptId !== undefined);
+  }
+  return false;
+}
 
 const SAFE_ERRORS = nativeLabels(Object.freeze({
   AUTH_FAILED: '配对已失效，请重新配对。',
@@ -176,6 +192,8 @@ export async function createNativeServer({
   onDisconnect,
   httpHandler,
   runRequest = (operation) => operation(),
+  // `{ hostId }` while Relay is on, `null` when explicitly off (clears the saved route on phones that declared `relay`), or `undefined` while not yet known / unsupported.
+  relayInfo = () => undefined,
   capabilities = [],
   maxClients = 32,
   maxInflightPerClient = 32,
@@ -216,9 +234,10 @@ export async function createNativeServer({
     void closeConnection(connections.get(deviceId));
   });
 
-  const server = http.createServer((request, response) => {
+  // One handler for both listeners: the one the phones' addresses point at, and the one that only this computer hears and Relay's connection is handed on to (`relay` is true there).
+  const requestListener = (relay) => (request, response) => {
     const language = request.headers['accept-language'];
-    void runRequest(() => withNativeLocale(language, () => handle(request, response)))
+    void runRequest(() => withNativeLocale(language, () => handle(request, response, relay)))
       .catch((error) => withNativeLocale(language, () => {
         if (response.writableEnded || response.destroyed) return;
         if (response.headersSent) { response.destroy(); return; }
@@ -226,7 +245,9 @@ export async function createNativeServer({
         const body = errorValue(error);
         reply(response, status, { ok: false, error: body });
       }));
-  });
+  };
+  const server = http.createServer(requestListener(false));
+  let relayServer;
 
   function makeConnection(deviceId, clientName) {
     const connection = {
@@ -346,10 +367,15 @@ export async function createNativeServer({
     return deviceId;
   }
 
-  async function handle(request, response) {
+  async function handle(request, response, relay = false) {
     let url;
     try { url = new URL(request.url ?? '/', 'http://dudu.local'); }
     catch { throw new HTTPError(400, 'BAD_REQUEST'); }
+    // Relay only serves native methods. Videos (including ticket streams), files and DSH pages stay on direct connections.
+    if (relay && !url.pathname.startsWith(`${API}/`)) throw new HTTPError(404, 'NOT_FOUND');
+    if (relay && url.pathname.startsWith(`${API}/file/`)) throw new HTTPError(403, 'FORBIDDEN');
+    const relayImages = relay && request.headers['x-dudu-relay-mode'] === 'images';
+
 
     if (url.pathname === ROUTES.probe) {
       if (request.method !== 'POST') throw new HTTPError(405, 'METHOD_NOT_ALLOWED');
@@ -385,12 +411,20 @@ export async function createNativeServer({
       const clientName = request.headers['x-dudu-client'] === 'android' ? 'Android' : 'iPhone';
       const connection = makeConnection(deviceId, clientName);
       connection.client = cleanClient(declared, clientName === 'Android' ? 'android' : 'ios');
+      connection.viaRelay = relay;
       pairingStore.recordClient?.(deviceId, connection.client);
       connections.set(deviceId, connection);
       const readyComputer = typeof computer === 'function' ? computer() : computer;
+      // Keep the original Relay flag for old apps. The image extension is separately opt-in.
+      const knowsRelay = understands(connection.client, 'relay');
+      const relayRoute = knowsRelay ? relayInfo() : undefined;
       reply(response, 200, {
         type: 'ready', protocol: 1, computer: readyComputer, deviceId,
         capabilities: ['session.watch', 'attachment.image', ...capabilities],
+        ...(relay && knowsRelay ? { textOnly: true } : {}),
+        ...(relayImages && knowsRelay && understands(connection.client, 'relay.images') ? { relayImages: true } : {}),
+        ...(relayRoute?.hostId ? { relay: relayRoute } : {}),
+        ...(knowsRelay && relayRoute !== undefined ? { relayEnabled: Boolean(relayRoute?.hostId) } : {}),
       });
       return;
     }
@@ -498,7 +532,8 @@ export async function createNativeServer({
       const connection = connections.get(deviceId);
       if (!connection || connection.closed) throw new HTTPError(409, 'DISCONNECTED');
       touchConnection(connection);
-      const body = await readJson(request, maxRequestBytes);
+      const viaRelay = relay || connection.viaRelay === true;
+      const body = await readJson(request, viaRelay && !relayImages ? Math.min(maxRequestBytes, RELAY_MAX_REQUEST_BYTES) : maxRequestBytes);
       if (!isRecord(body) || typeof body.id !== 'string' || !REQUEST_ID.test(body.id)
         || typeof body.method !== 'string' || !isRecord(body.params)) {
         throw new HTTPError(400, 'BAD_REQUEST');
@@ -517,13 +552,20 @@ export async function createNativeServer({
         });
         return;
       }
+      if (viaRelay && refusesRelayRPC(body.method, body.params, relayImages)) {
+        reply(response, 200, {
+          id: body.id, ok: false,
+          error: { code: 'FORBIDDEN', message: SAFE_ERRORS.FORBIDDEN },
+        });
+        return;
+      }
       if (connection.inFlight.size >= maxInflightPerClient) {
         throw new HTTPError(429, 'TOO_MANY_REQUESTS');
       }
       connection.inFlight.add(body.id);
       try {
         const watchGeneration = body.method === 'session.watch' ? connection.beginWatch() : undefined;
-        const result = await dispatch(body.method, body.params, connection, { watchGeneration });
+        const result = await dispatch(body.method, body.params, connection, { watchGeneration, ...(viaRelay ? { viaRelay: true } : {}) });
         if (!response.destroyed) reply(response, 200, { id: body.id, ok: true, result: result ?? {} });
       } catch (error) {
         if (!response.destroyed) reply(response, 200, { id: body.id, ok: false, error: errorValue(error) });
@@ -533,7 +575,7 @@ export async function createNativeServer({
       return;
     }
 
-    if (typeof httpHandler === 'function'
+    if (!relay && typeof httpHandler === 'function'
       && await httpHandler(request, response)) return;
     if (response.writableEnded || response.destroyed) return;
     throw new HTTPError(404, 'NOT_FOUND');
@@ -560,13 +602,42 @@ export async function createNativeServer({
         if (!connection.closed && connection.authenticated && accepts(connection)) connection.sendEvent(topic, params);
       }
     },
+    /**
+     * The listener that only this computer hears (127.0.0.1, a port of the system's choosing), for what Relay's connection hands on. It is opened when Relay is switched on and
+     * resolves to its port. Nothing else dials it, and it serves nothing but the phone's native API.
+     */
+    async startRelayListener() {
+      if (closed) throw new Error('The native server is closed.');
+      if (relayServer) return relayServer.address().port;
+      const next = http.createServer(requestListener(true));
+      await new Promise((resolve, reject) => {
+        next.once('error', reject);
+        next.listen(0, '127.0.0.1', resolve);
+      });
+      relayServer = next;
+      return next.address().port;
+    },
+    relayPort: () => relayServer?.address()?.port,
+    /** Switching Relay off: its listener is closed, and so are the phones that came through it. */
+    async stopRelayListener() {
+      const stopping = relayServer;
+      relayServer = undefined;
+      await Promise.all([...connections.values()].filter((connection) => connection.viaRelay).map((connection) => closeConnection(connection)));
+      if (!stopping) return;
+      stopping.closeAllConnections?.();
+      await new Promise((resolve) => stopping.close(() => resolve()));
+    },
     async close() {
       if (closed) return;
       closed = true;
       onRevoke?.();
       await Promise.all([...connections.values()].map((connection) => closeConnection(connection)));
       server.closeAllConnections?.();
-      await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      relayServer?.closeAllConnections?.();
+      await Promise.all([
+        new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+        new Promise((resolve) => (relayServer ? relayServer.close(() => resolve()) : resolve())),
+      ]);
     },
   };
 }

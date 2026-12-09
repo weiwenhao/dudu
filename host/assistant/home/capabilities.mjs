@@ -235,7 +235,10 @@ export function createAssistantCapabilities({ assistant, assignment, issues, das
   for (const [action, parameters] of Object.entries({
     state: object(), save: object({ name: text, addresses: strings, addressKinds: { type: 'object', additionalProperties: text } }, ['name', 'addresses']),
     revoke: object({ id: text }, ['id']),
-  })) add(`phone/${action}`, parameters, 'Read phone control settings, save connection addresses or revoke the device the owner named. Pairing secrets are generated manually in DSH.',
+    relay: object({ enabled: boolean }, ['enabled']),
+  })) add(`phone/${action}`, parameters, action === 'relay'
+    ? 'Switch Relay on or off. Before enabling it, tell the owner that data goes via Dudu’s relay server, which carries text by default and permits photos only for computers on the server’s allowlist, then confirm they want to turn it on. Videos are unavailable through Relay. Turning it off needs no confirmation.'
+    : 'Read phone control settings, save connection addresses, or revoke the device the owner named. Pairing secrets are generated manually in DSH.',
     (args) => assignment.phoneOperations?.(action, args) ?? unavailable());
   // Methods implemented by older short tools remain discoverable too (remember, recall, collector_read, tidy, cards…).
   for (const tool of tools) if (![...catalog.values()].some((entry) => entry.operation.replace(/[/-]/g, '_') === tool.name)) {

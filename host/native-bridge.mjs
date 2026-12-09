@@ -52,6 +52,13 @@ const WATCH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
 const PRESET_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const EFFORT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 
+/** The navigation a phone that came through Relay gets: only the entries a native screen opens (not DSH's web pages, and not 其他设置, whose pages are web), without the web fallback. */
+export function withoutWebEntries(snapshot) {
+  const keep = (list) => (Array.isArray(list) ? list : []).filter((item) => item?.open?.native && item.open.native !== 'dsh-settings')
+    .map((item) => { const { web: _web, ...open } = item.open; return { ...item, open }; });
+  return { ...snapshot, sidebar: keep(snapshot.sidebar), views: keep(snapshot.views), settings: keep(snapshot.settings) };
+}
+
 export const NATIVE_METHODS = Object.freeze([
   'workspace.list',
   'session.list',
@@ -2269,7 +2276,7 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
     async closeConnection(connection) {
       await pageBridge.closeConnection(connection);
     },
-    async dispatch(method, params, connection, { watchGeneration } = {}) {
+    async dispatch(method, params, connection, { watchGeneration, viaRelay = false } = {}) {
       if (!NATIVE_METHODS.includes(method)) fail('UNSUPPORTED');
       if (!isRecord(params)) fail('BAD_REQUEST');
       if (NATIVE_PAGE_METHODS.includes(method)) {
@@ -2653,10 +2660,13 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
             bytes: Number.isSafeInteger(stored.bytes) && stored.bytes >= 0 ? stored.bytes : bytes.length,
           };
         }
-        case 'navigation.get':
-          return navigation?.get() ?? {
+        case 'navigation.get': {
+          const snapshot = navigation?.get() ?? {
             schemaVersion: 1, available: false, updatedAt: 0, sidebar: [], views: [], settings: [],
           };
+          // Through Relay there are no DSH web pages (text mode, docs/relay.md): what opens one is not listed, so the phone does not draw it.
+          return viaRelay ? withoutWebEntries(snapshot) : snapshot;
+        }
         case 'catalog.get': {
           const [modelsResult, permissionsResult, presetsResult] = await Promise.all([
             remote.call('session/modelCatalog'),

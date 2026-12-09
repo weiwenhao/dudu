@@ -1186,9 +1186,10 @@ async function startPhoneControl(ctx, config, dshHome, folder, assignment) {
       if (action === 'state') return control.state();
       if (action === 'save') return control.save(body);
       if (action === 'revoke') { await control.devices.revoke(body.id); return control.state(); }
+      if (action === 'relay') return control.setRelay(body.enabled);
       return { outcome: 'error', code: 'unknown_action' };
     };
-    for (const action of ['state', 'save', 'generate', 'revoke', 'nav']) {
+    for (const action of ['state', 'save', 'generate', 'revoke', 'relay', 'nav']) {
       disposers.push(registerRoute(ctx, {
         path: `/api/dudu/${action}`, methods: ['POST'], requestBody: 'buffered',
         fetch: (request) => control.handle(action, request),
