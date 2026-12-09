@@ -11,6 +11,7 @@ struct ConversationImageThumbnail: View {
     /// A tile inside a bubble (the pictures of an @ line): it fills the bubble's width, with this shape, instead of standing alone at 56% of the column with 18pt corners.
     var tileShape: UnevenRoundedRectangle? = nil
 
+    @Environment(\.conversationAccess) private var access
     @State private var image: PreparedPhotoImage?
     @State private var isPreviewPresented = false
     @State private var loadedKey: ConversationImageKey?
@@ -20,9 +21,13 @@ struct ConversationImageThumbnail: View {
     private struct LoadKey: Equatable {
         let image: ConversationImageKey?
         let isReady: Bool
+        let allowsImages: Bool
     }
 
     private var waitsForSourceSequence: Bool { attachment.kind == "markdown" && attachment.seq == nil }
+
+    /// A connection without image access can still show an image already on the phone.
+    private var allowsImages: Bool { access?.allowsImages != false }
 
     private var imageKey: ConversationImageKey? {
         guard !waitsForSourceSequence, let target else { return nil }
@@ -30,7 +35,8 @@ struct ConversationImageThumbnail: View {
     }
 
     private var showsLoading: Bool {
-        waitsForSourceSequence || isLoading || (canLoadAttachment && loadedKey != imageKey)
+        guard allowsImages else { return false }
+        return waitsForSourceSequence || isLoading || (canLoadAttachment && loadedKey != imageKey)
     }
 
     var body: some View {
@@ -54,12 +60,12 @@ struct ConversationImageThumbnail: View {
                 .modifier(ThumbnailFrame(tileShape: tileShape, alignment: alignment))
         }
         .buttonStyle(DuduQuietPressStyle())
-        .disabled(showsLoading || (image == nil && !canLoadAttachment))
+        .disabled(showsLoading || (image == nil && (!canLoadAttachment || !allowsImages)))
         .modifier(MessagePendingIndicator(isPending: isPending))
         .frame(maxWidth: .infinity, alignment: alignment)
         .accessibilityLabel(attachment.name)
         .accessibilityIdentifier(identifier)
-        .task(id: LoadKey(image: imageKey, isReady: canLoadAttachment)) {
+        .task(id: LoadKey(image: imageKey, isReady: canLoadAttachment, allowsImages: allowsImages)) {
             if loadedKey != imageKey {
                 image = nil
                 loadedKey = imageKey

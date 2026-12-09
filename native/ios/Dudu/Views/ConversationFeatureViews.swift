@@ -8,6 +8,10 @@ struct ConversationAccess {
     var request: @MainActor (String, [String: JSONValue]) async throws -> JSONValue
     var loadImage: @MainActor (TranscriptAttachment, DraftTarget, Bool) async -> PreparedPhotoImage?
     var downloadVideo: @MainActor ([String: JSONValue]) async throws -> URL = { _ in throw DuduFailure.remote("UNSUPPORTED") }
+    /// The connection came through Relay. Video and generic file reads require a direct connection.
+    var isTextOnly = false
+    var relayImages = false
+    var allowsImages: Bool { !isTextOnly || relayImages }
 
     private static let json = DuduJSON()
 

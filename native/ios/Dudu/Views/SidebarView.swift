@@ -458,15 +458,18 @@ struct SidebarView: View {
 
             Spacer(minLength: 0)
 
-            Button(action: onOpenSettings) {
-                DuduIcon(.settings)
-                    .foregroundStyle(DuduStyle.ink)
-                    .frame(width: DuduLayout.actionColumnWidth, height: SidebarMetrics.footerHeight)
-                    .contentShape(Circle())
+            // DSH's own settings are pages of its web: a Relay connection lists none, so there is no entry to them.
+            if store.offersDSHSettings {
+                Button(action: onOpenSettings) {
+                    DuduIcon(.settings)
+                        .foregroundStyle(DuduStyle.ink)
+                        .frame(width: DuduLayout.actionColumnWidth, height: SidebarMetrics.footerHeight)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(DuduGlassButtonStyle())
+                .accessibilityLabel(L10n.text("设置"))
+                .accessibilityIdentifier("settings.open")
             }
-            .buttonStyle(DuduGlassButtonStyle())
-            .accessibilityLabel(L10n.text("设置"))
-            .accessibilityIdentifier("settings.open")
         }
         .padding(.trailing, SidebarMetrics.trailing)
         .padding(.horizontal, DuduLayout.sidebarPadding)

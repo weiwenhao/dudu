@@ -31,21 +31,61 @@ extension DuduTransport {
     }
 }
 
-private struct HTTPReadyResponse: Decodable, Sendable {
+/// The computer's answer to `connect`. `textOnly` and `relay` are new and optional (an older computer says neither): they are read leniently, so an answer that says them wrongly is still a connection.
+struct HTTPReadyResponse: Decodable, Sendable {
     struct Computer: Decodable, Sendable {
         let id: String
         let name: String
         let addresses: [ConnectionAddress]?
     }
 
+    /// This computer's Relay id: said only when the computer has Relay on and this app said it understands it.
+    struct Relay: Decodable, Sendable {
+        let hostId: String
+    }
+
     let type: String
     let protocolVersion: Int
     let computer: Computer
     let deviceId: String?
+    /// The legacy flag for a restricted Relay connection. An image-enabled Relay also sends `relayImages`.
+    let textOnly: Bool?
+    let relayImages: Bool?
+    let relay: Relay?
+    let relayEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case type, computer, deviceId
+        case type, computer, deviceId, textOnly, relayImages, relay, relayEnabled
         case protocolVersion = "protocol"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        protocolVersion = try container.decode(Int.self, forKey: .protocolVersion)
+        computer = try container.decode(Computer.self, forKey: .computer)
+        deviceId = try container.decodeIfPresent(String.self, forKey: .deviceId)
+        textOnly = try? container.decodeIfPresent(Bool.self, forKey: .textOnly)
+        relayImages = try? container.decodeIfPresent(Bool.self, forKey: .relayImages)
+        relay = try? container.decodeIfPresent(Relay.self, forKey: .relay)
+        relayEnabled = try? container.decodeIfPresent(Bool.self, forKey: .relayEnabled)
+    }
+}
+
+struct SyncedRoutesPayload: Decodable, Sendable {
+    let addresses: [ConnectionAddress]
+    let relay: HTTPReadyResponse.Relay?
+    let relayEnabled: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case addresses, relay, relayEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        addresses = try container.decode([ConnectionAddress].self, forKey: .addresses)
+        relay = try? container.decodeIfPresent(HTTPReadyResponse.Relay.self, forKey: .relay)
+        relayEnabled = try? container.decodeIfPresent(Bool.self, forKey: .relayEnabled)
     }
 }
 
@@ -152,7 +192,8 @@ actor DuduHTTPClient: DuduTransport {
     /// `board.latest`: its chat rows are drawn as the plugin sends them, so it may be sent the owner's own last message as a row's preview and time (the newest message of either side).
     /// `board.wake`: while it is away, the computer may send it a silent push when the board changes, and it reads the board and writes it down before it is opened (`BoardWake`).
     /// `notifications.service`: it has a notification extension (`DuduNotificationService`). The plugin does not branch on it today (a notice carries `mutable-content` and `content-available` both); it tells which phones have the extension.
-    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models"]
+    /// `relay`: it knows Relay's route (`relay=` in a pairing link, `RelayRoute`), and is told `textOnly` on a connection that came through it and the computer's Relay id (`ready.relay`).
+    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models", "relay", "relay.images"]
     private static var declaration: Data {
         let info = Bundle.main.infoDictionary ?? [:]
         let app = [
@@ -234,7 +275,7 @@ actor DuduHTTPClient: DuduTransport {
             throw DuduFailure.remote("AUTH_REQUIRED")
         }
         var failure = DuduFailure.connectionFailed
-        for kind in [ConnectionAddressKind.lan, .internet] {
+        for kind in ConnectionAddressKind.inOrderOfUse {
             let routes = endpoint.addresses.filter { $0.kind == kind }
             guard !routes.isEmpty else { continue }
             do { return try endpoint.selecting(await firstVerified(routes, endpoint: endpoint)) }
@@ -262,7 +303,7 @@ actor DuduHTTPClient: DuduTransport {
         }
         guard endpoint.computerId != nil else { throw DuduFailure.invalidLink }
         var failure = DuduFailure.connectionFailed
-        for kind in [ConnectionAddressKind.lan, .internet] {
+        for kind in ConnectionAddressKind.inOrderOfUse {
             var remaining = endpoint.addresses.filter { $0.kind == kind }
             while !remaining.isEmpty {
                 try Task.checkCancellation()
@@ -322,12 +363,14 @@ actor DuduHTTPClient: DuduTransport {
             guard ConnectionEndpoint.validIdentity(id) else { throw DuduFailure.protocolError }
             resolved.probeId = id
         }
-        if !endpoint.addressesEdited, let routes = ready.computer.addresses {
-            var known = try ConnectionAddress.validated(routes)
-            let current = try ConnectionAddress.normalized(endpoint.httpURL.absoluteString)
-            if !known.contains(where: { $0.url == current.url }) { known.append(current) }
-            resolved.addresses = try ConnectionAddress.validated(known)
+        if let routes = ready.computer.addresses {
+            try resolved.syncRoutes(from: routes, relayHostID: ready.relay?.hostId, relayEnabled: ready.relayEnabled)
+        } else {
+            resolved.adoptRelay(hostID: ready.relay?.hostId, enabled: ready.relayEnabled)
+            resolved.addressesEdited = false
         }
+        resolved.textOnly = ready.textOnly == true
+        resolved.relayImages = resolved.textOnly && ready.relayImages == true
         return (resolved, ready)
     }
 
@@ -411,7 +454,8 @@ actor DuduHTTPClient: DuduTransport {
     private func routeFailure(_ failure: DuduFailure, endpoint: ConnectionEndpoint) -> DuduFailure {
         if failure == .connectionFailed || failure == .timedOut {
             guard endpoint.addresses.contains(where: { $0.kind == .lan }) else { return failure }
-            return .routesUnavailable(onlyLAN: !endpoint.addresses.contains(where: { $0.kind == .internet }))
+            // "Only the LAN address" is said of a computer with no other route: neither a public address nor Relay.
+            return .routesUnavailable(onlyLAN: !endpoint.addresses.contains(where: { $0.kind != .lan }))
         }
         return failure
     }

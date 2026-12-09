@@ -43,7 +43,8 @@ enum DuduGlyph: CaseIterable {
         case .panel: return .panelRight
         case .camera: return .camera
         case .image: return .image
-        case .video: return .film
+        // The video tile of the composer's "+" and the empty tile of a video that is not loaded: a play button in a circle (owner, 2026-12-09, C of `.local/designs/relay-phone-2026-12-09/boards/board-icon-v1.png`; it was the film strip).
+        case .video: return .circlePlay
         case .keyboard: return .keyboard
         case .microphone: return .mic
         case .voice: return .audioLines

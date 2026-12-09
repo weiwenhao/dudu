@@ -336,7 +336,9 @@ struct ChatView: View {
             },
             downloadVideo: { parameters in
                 try await store.downloadConversationVideo(parameters, target: target)
-            }
+            },
+            isTextOnly: store.isTextOnly,
+            relayImages: store.relayImages
         )
     }
 
@@ -1429,9 +1431,10 @@ struct ChatView: View {
         return ComposerAttachmentSheet(
             store: store,
             initialPage: page,
-            canAddPhotos: preparedPhotos.count < PhotoAttachments.maximumPhotoCount,
-            canAddVideos: preparedFiles.count < FileAttachments.maximumCount && uploadingFileName == nil,
-            canAddFiles: preparedFiles.count < FileAttachments.maximumCount && uploadingFileName == nil,
+            // Through Relay no picture, video or file is sent (the same grey as a full box): the computer carries text only.
+            canAddPhotos: preparedPhotos.count < PhotoAttachments.maximumPhotoCount && store.allowsImages,
+            canAddVideos: preparedFiles.count < FileAttachments.maximumCount && uploadingFileName == nil && !store.isTextOnly,
+            canAddFiles: preparedFiles.count < FileAttachments.maximumCount && uploadingFileName == nil && !store.isTextOnly,
             onAddPhotos: { dismissAttachmentSheet(then: .photos) },
             onAddVideos: { dismissAttachmentSheet(then: .videos) },
             onAddFiles: { dismissAttachmentSheet(then: .files) },
@@ -1466,14 +1469,15 @@ struct ChatView: View {
         pendingSheetAction = nil
         switch action {
         case .photos:
-            guard preparedPhotos.count < PhotoAttachments.maximumPhotoCount else { return }
+            guard preparedPhotos.count < PhotoAttachments.maximumPhotoCount, store.allowsImages else { return }
             DuduLog.record("photos.open")
             isPhotoPickerPresented = true
         case .videos:
-            guard preparedFiles.count < FileAttachments.maximumCount, uploadingFileName == nil else { return }
+            guard preparedFiles.count < FileAttachments.maximumCount, uploadingFileName == nil, !store.isTextOnly else { return }
             DuduLog.record("videos.open")
             isVideoPickerPresented = true
         case .files:
+            guard !store.isTextOnly else { return }
             DuduLog.record("files.open")
             isFileImporterPresented = true
         case .goal:

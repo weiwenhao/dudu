@@ -21,6 +21,9 @@ final class DuduStore: ObservableObject {
                 resetForegroundFailureNotice()
                 loadedConversationTarget = nil
                 submissionComputerChanged()
+                // What one computer's connection said (`isTextOnly`) is not another's, and a computer that is forgotten leaves nothing behind.
+                isTextOnly = false
+                relayImages = false
             }
         }
     }
@@ -119,6 +122,10 @@ final class DuduStore: ObservableObject {
             resumeSendConnectionWaiters()
         }
     }
+    /// The legacy Relay flag restricts videos, files, DSH pages and, unless negotiated, pictures.
+    @Published private(set) var isTextOnly = false
+    @Published private(set) var relayImages = false
+    var allowsImages: Bool { !isTextOnly || relayImages }
     @Published var isLoading = false
     @Published private(set) var isLoadingSessions = false
     @Published private(set) var sessionsError: String?
@@ -380,11 +387,7 @@ final class DuduStore: ObservableObject {
             throw CancellationError()
         }
 
-        let edited = computers.first { $0.computerId == scanned.computerId && $0.addressesEdited == true }
-            .flatMap { try? ConnectionEndpoint.saved($0) }
-        let endpoint = edited.flatMap {
-            $0.token == scanned.token && $0.probeId == scanned.probeId ? $0 : nil
-        } ?? scanned
+        let endpoint = scanned
         let previous = activeComputer
         let currentGeneration = nextGeneration()
         resetForegroundFailureNotice()
@@ -414,6 +417,8 @@ final class DuduStore: ObservableObject {
             apply(library)
             await restoreConversation(for: activeComputer, generation: currentGeneration)
             guard currentGeneration == generation else { throw DuduFailure.switchedComputer }
+            isTextOnly = resolved.textOnly
+            relayImages = resolved.relayImages
             status = .connected
             connectionFailure = nil
             error = nil
@@ -1346,6 +1351,7 @@ final class DuduStore: ObservableObject {
                       target.computerID == activeComputer?.id, target.sessionID == selectedSession?.id else { return nil }
                 return cached
             }
+            guard allowsImages else { return nil }
             guard !Task.isCancelled, canReadConversation, target.computerID == activeComputer?.id,
                   target.sessionID == selectedSession?.id else { return nil }
             var parameters: [String: JSONValue] = [
@@ -1452,6 +1458,8 @@ final class DuduStore: ObservableObject {
     /// Stages a file from the phone on the desktop for the next prompt of the open session.
     func uploadFile(_ file: PickedFile) async throws -> UploadedFile {
         guard let selectedSession, status == .connected else { throw DuduFailure.disconnected }
+        // The composer does not offer files through Relay; this is the computer's own answer, should one get here.
+        guard !isTextOnly else { throw DuduFailure.remote("FORBIDDEN") }
         let currentGeneration = generation
         let currentSelection = sessionSelectionGeneration
         let sessionId = selectedSession.id
@@ -1596,6 +1604,8 @@ final class DuduStore: ObservableObject {
     func downloadConversationVideo(_ parameters: [String: JSONValue], target: DraftTarget) async throws -> URL {
         guard activeComputer?.id == target.computerID, selectedSession?.id == target.sessionID,
               status == .connected else { throw DuduFailure.disconnected }
+        // Videos, and their covers, do not go through Relay either; the thumbnail shows its empty tile instead of asking.
+        guard !isTextOnly else { throw DuduFailure.remote("FORBIDDEN") }
         let requestGeneration = generation
         let selection = sessionSelectionGeneration
         var params = parameters
@@ -1787,12 +1797,31 @@ final class DuduStore: ObservableObject {
         }
     }
 
+    private func refusesRelayRequest(_ method: String, _ params: [String: JSONValue]) -> Bool {
+        guard isTextOnly else { return false }
+        switch method {
+        case "session.file", "file.upload":
+            return true
+        case "session.attachment", "assistant.reply.image":
+            return !allowsImages || params["kind"]?.stringValue == "video"
+        case "session.send", "assistant.forward", "issue.create":
+            let attachments = params["attachments"]?.arrayValue ?? []
+            return (method == "assistant.forward" && params["files"]?.arrayValue?.isEmpty == false)
+                || attachments.contains { !allowsImages || $0["receiptId"] != nil }
+        default:
+            return method.hasPrefix("web.")
+        }
+    }
+
     func request(
         _ method: String,
         _ params: [String: JSONValue] = [:],
         timeoutSeconds: UInt64 = 30
     ) async throws -> JSONValue {
         guard status == .connected else { throw DuduFailure.disconnected }
+        if refusesRelayRequest(method, params) {
+            throw DuduFailure.remote("FORBIDDEN")
+        }
         let currentGeneration = generation
         let value = try await client.request(method, params: params, timeoutSeconds: timeoutSeconds)
         guard currentGeneration == generation, status == .connected else {
@@ -1825,47 +1854,6 @@ final class DuduStore: ObservableObject {
             DuduLog.record("network.path.changed")
             await self.reconnect(automatically: true)
         }
-    }
-
-    func updateConnectionAddresses(_ computer: Computer, addresses: [ConnectionAddress]) async throws {
-        let editLifecycle = lifecycleGeneration
-        await acquireOperation()
-        var releaseOnExit = true
-        defer { if releaseOnExit { releaseOperation() } }
-        guard isForeground, lifecycleGeneration == editLifecycle,
-              let current = computers.first(where: { $0.id == computer.id }) else {
-            throw DuduFailure.switchedComputer
-        }
-        let editGeneration = generation
-        var endpoint = try ConnectionEndpoint.saved(current)
-        endpoint.addresses = try ConnectionAddress.validated(addresses)
-        endpoint.addressesEdited = true
-        let verified = try await client.verifyEndpoint(endpoint)
-        guard generation == editGeneration, lifecycleGeneration == editLifecycle else {
-            throw DuduFailure.switchedComputer
-        }
-        let library = try await repository.updateAddresses(localId: computer.id, endpoint: verified)
-        guard generation == editGeneration else { throw DuduFailure.switchedComputer }
-        apply(library)
-        guard activeComputer?.id == computer.id else { return }
-        let currentGeneration = nextGeneration()
-        status = .connecting
-        connectionFailure = nil
-        error = nil
-        do {
-            guard let updated = activeComputer else { throw DuduFailure.switchedComputer }
-            try await connectSaved(updated, generation: currentGeneration, lifecycle: "edit")
-        } catch {
-            guard generation == currentGeneration else { throw DuduFailure.switchedComputer }
-            status = .disconnected
-            connectionFailure = safeFailure(for: error)
-            showsConnectionGuide = needsConnectionGuide
-            scheduleReconnect(generation: currentGeneration, after: safeFailure(for: error))
-            throw error
-        }
-        releaseOperation()
-        releaseOnExit = false
-        await loadInitialData(generation: currentGeneration)
     }
 
     func suspend() {
@@ -1913,8 +1901,8 @@ final class DuduStore: ObservableObject {
         )
         guard currentGeneration == generation else { throw DuduFailure.switchedComputer }
         let library: ComputerLibrary
+        let resolved = await client.resolvedEndpoint() ?? endpoint
         do {
-            let resolved = await client.resolvedEndpoint() ?? endpoint
             library = try await repository.activateAuthenticated(localId: computer.id, readyId: ready.id, endpoint: resolved)
         } catch {
             await client.disconnect(throughGeneration: currentGeneration)
@@ -1925,6 +1913,9 @@ final class DuduStore: ObservableObject {
             throw DuduFailure.switchedComputer
         }
         apply(library)
+        // Before the status says connected: whatever starts asking for pictures at that moment already knows.
+        isTextOnly = resolved.textOnly
+        relayImages = resolved.relayImages
         status = .connected
         connectionFailure = nil
         error = nil
@@ -2027,6 +2018,12 @@ final class DuduStore: ObservableObject {
 
     /// What the lists show: exactly what DSH reported.
     var activeNavigation: NavigationCatalog { navigation }
+
+    /// Whether DSH's own settings are offered (the drawer's gear and its sheet). They are pages of DSH's web, which a Relay connection does not carry, so the computer lists none over one: with none listed there
+    /// is nothing to open, and an empty card or a "加载设置…" that never ends is not shown. On any other connection a list that has not loaded yet is still offered, as it always was.
+    var offersDSHSettings: Bool {
+        !(isTextOnly && navigation.settings.allSatisfy { $0.group == "dudu" })
+    }
 
     /// Workspaces, as DSH lists them (names, paths and their order).
     func refreshWorkspaces() async {
@@ -2165,6 +2162,20 @@ final class DuduStore: ObservableObject {
         if event["topic"]?.stringValue == "board.changed" {
             boardPushGeneration = eventGeneration
             boardChanges.send()
+            return
+        }
+        if event["topic"]?.stringValue == "routes.changed" {
+            if status == .connected, let params = event["params"],
+               let active = activeComputer,
+               let readyID = active.computerId,
+               var endpoint = try? ConnectionEndpoint.saved(active),
+               let payload = try? await json.decode(SyncedRoutesPayload.self, from: params),
+               eventGeneration == generation,
+               (try? endpoint.syncRoutes(from: payload.addresses, relayHostID: payload.relay?.hostId, relayEnabled: payload.relayEnabled)) != nil,
+               let library = try? await repository.activateAuthenticated(localId: active.id, readyId: readyID, endpoint: endpoint),
+               eventGeneration == generation {
+                apply(library)
+            }
             return
         }
         if event["topic"]?.stringValue == "navigation.changed" {

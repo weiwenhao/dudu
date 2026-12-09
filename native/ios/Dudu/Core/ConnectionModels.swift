@@ -13,8 +13,10 @@ struct Computer: Codable, Identifiable, Sendable, Equatable {
     var probeId: String? = nil
     var addressesEdited: Bool? = nil
 
+    /// The address the computer was last reached at, for the person to read. Relay's is never shown: the route is called by its name.
     var displayAddress: String {
         guard var components = URLComponents(string: url) else { return "" }
+        if lastRouteIsRelay { return RelayRoute.name }
         components.user = nil
         components.password = nil
         components.query = nil
@@ -25,6 +27,12 @@ struct Computer: Codable, Identifiable, Sendable, Equatable {
 
     var shortAddress: String {
         displayAddress.replacingOccurrences(of: #"^https?://"#, with: "", options: .regularExpression)
+    }
+
+    /// The address the computer was last reached at is Relay's (the saved `url` follows the route that connected).
+    var lastRouteIsRelay: Bool {
+        guard let host = URLComponents(string: url)?.host else { return false }
+        return RelayRoute.hostID(inHost: host) != nil
     }
 
     var connectionAddresses: [ConnectionAddress] {
@@ -245,8 +253,12 @@ struct PairingAttempt: Equatable, Sendable {
     init(link: String, endpoint: ConnectionEndpoint) {
         self.link = link
         name = endpoint.name
-        let url = (endpoint.addresses.first { $0.kind == .lan } ?? endpoint.addresses.first)?.url ?? endpoint.originalURL
-        address = url.replacingOccurrences(of: #"^https?://"#, with: "", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        // Never Relay's address, which is not shown: a link with no other address (it always has one) says the name.
+        let route = endpoint.addresses.first { $0.kind == .lan } ?? endpoint.addresses.first { $0.kind != .relay }
+        let url = route?.url ?? endpoint.originalURL
+        address = RelayRoute.hostID(inHost: URLComponents(string: url)?.host ?? "") != nil
+            ? RelayRoute.name
+            : url.replacingOccurrences(of: #"^https?://"#, with: "", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
     init(link: String, name: String, address: String) {

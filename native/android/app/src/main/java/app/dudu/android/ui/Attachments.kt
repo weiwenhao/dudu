@@ -319,6 +319,10 @@ fun Attachment(sessionId: String, file: JSONObject, seq: Long?, model: DuduViewM
     val image = file.optString("kind") == "image" || file.has("source")
     val sourceSequence = if (file.isNull("seq")) seq else file.optLong("seq")
     val waitsForSequence = file.has("source") && sourceSequence == null
+    // Text mode (Relay): what the phone does not hold itself is not asked of the computer. A picture it has not got is a plain tile with its glyph (one already on the screen stays: nothing is
+    // asked for it), and a file or a video a button that cannot be pressed.
+    val withheld = (if (image) !LocalAllowsImages.current else LocalTextOnly.current) && !file.has("dataBase64")
+    val unavailable = withheld && thumbnail == null
     fun read() = actions.run {
         val result = if (file.has("dataBase64")) file else model.attachment(
             if (file.optString("kind") in listOf("produced", "uploaded", "mentioned")) "session.file" else "session.attachment",
@@ -337,8 +341,8 @@ fun Attachment(sessionId: String, file: JSONObject, seq: Long?, model: DuduViewM
         payload = result
     }
     if (image) {
-        LaunchedEffect(file.toString(), sourceSequence, actions.revision) {
-            if (!waitsForSequence) read()
+        LaunchedEffect(file.toString(), sourceSequence, actions.revision, withheld) {
+            if (!waitsForSequence && !withheld) read()
         }
         val imageModifier = when (imageStyle) {
             AttachmentImageStyle.Inline -> Modifier.fillMaxWidth().heightIn(min = 72.dp, max = 240.dp)
@@ -356,17 +360,18 @@ fun Attachment(sessionId: String, file: JSONObject, seq: Long?, model: DuduViewM
             AttachmentImageStyle.BubbleFirst -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 10.dp, bottomStart = 10.dp)
             AttachmentImageStyle.Bubble -> RoundedCornerShape(10.dp)
         }
-        val loading = waitsForSequence || actions.busy || (thumbnail == null && actions.error == null)
+        val loading = !unavailable && (waitsForSequence || actions.busy || (thumbnail == null && actions.error == null))
         Box(imageModifier.clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(enabled = !loading) { if (payload != null) expanded = true else read() }, contentAlignment = Alignment.Center) {
+            .clickable(enabled = !loading && !unavailable) { if (payload != null) expanded = true else read() }, contentAlignment = Alignment.Center) {
             thumbnail?.let { Image(it, stringResource(R.string.image),
                 if (imageStyle == AttachmentImageStyle.Inline) Modifier.fillMaxWidth().heightIn(max = 240.dp) else Modifier.matchParentSize(),
                 contentScale = if (imageStyle == AttachmentImageStyle.Inline) ContentScale.Fit else ContentScale.Crop) }
             if (loading) DeliveryLoadingMark(modifier = Modifier.size(if (imageStyle == AttachmentImageStyle.Queue) 14.dp else 20.dp))
             if (imageStyle == AttachmentImageStyle.Queue) {
                 if (payload == null && !loading) Glyph(DuduGlyphs.image, file.optString("name"), 16, chatTertiary())
-            } else if (actions.error != null) TextButton(onClick = { read() }) { Text(stringResource(R.string.retry)) }
+            } else if (unavailable) Glyph(DuduGlyphs.image, stringResource(R.string.image), 24, chatTertiary())
+            else if (actions.error != null) TextButton(onClick = { read() }) { Text(stringResource(R.string.retry)) }
         }
     } else {
     val open: () -> Unit = { actions.run {
@@ -389,8 +394,8 @@ fun Attachment(sessionId: String, file: JSONObject, seq: Long?, model: DuduViewM
         exporting = payload; launcher.launch(file.optString("name", "file"))
     } }
     if (file.optString("kind") == "presented") Line(file.optString("name"), file.nullableString("description"),
-        icon = DuduGlyphs.file, enabled = !actions.busy, action = open)
-    else OutlinedButton(onClick = open, enabled = !actions.busy) {
+        icon = DuduGlyphs.file, enabled = !actions.busy && !withheld, action = open)
+    else OutlinedButton(onClick = open, enabled = !actions.busy && !withheld) {
         Glyph(if (actions.error == null) DuduGlyphs.file else DuduGlyphs.completeContext, size = 18)
         Spacer(Modifier.width(8.dp)); Text(file.optString("name", w("文件")))
     }
@@ -398,7 +403,7 @@ fun Attachment(sessionId: String, file: JSONObject, seq: Long?, model: DuduViewM
     if (expanded) payload?.let { data ->
         PhotoPreview(data.optString("dataBase64", data.optString("data")), file.optString("name", "image.png")) { expanded = false }
     }
-    if (imageStyle != AttachmentImageStyle.Queue)
+    if (imageStyle != AttachmentImageStyle.Queue && !unavailable)
         actions.error?.let { Text(problemText(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
 }
 

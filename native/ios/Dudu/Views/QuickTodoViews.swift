@@ -172,7 +172,9 @@ private extension AssistantQuickSheetState {
             connected: isCurrent(store) && store.status == .connected,
             isCurrent: { self.isCurrent(store) },
             request: { _, _ in throw DuduFailure.remote("UNSUPPORTED") },
-            loadImage: { attachment, _, fullSize in await self.image(attachment, of: issue, fullSize: fullSize, using: store) }
+            loadImage: { attachment, _, fullSize in await self.image(attachment, of: issue, fullSize: fullSize, using: store) },
+            isTextOnly: store.isTextOnly,
+            relayImages: store.relayImages
         )
     }
 }

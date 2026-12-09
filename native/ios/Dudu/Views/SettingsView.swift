@@ -193,7 +193,8 @@ struct SettingsView: View {
     private var dshSettingsPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                dshSettingsCard
+                // Over Relay the computer lists no DSH settings (they are web pages): no empty card and no "加载设置…" that never ends.
+                if store.offersDSHSettings { dshSettingsCard }
             }
             .padding(.horizontal, 18)
             .padding(.top, 12)

@@ -239,11 +239,14 @@ fun DuduSidebar(state: UiState, model: DuduViewModel, opened: Boolean, search: (
                 Spacer(Modifier.width(6.dp))
                 Glyph(R.drawable.ic_chevron_down, size = 12, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Spacer(Modifier.width(8.dp))
-            // DSH's own settings (owner, 2026-11-21); 嘟嘟's are the bottom bar's 设置.
-            val dshSettings = Route("navigation", w("DSH 设置"), "settings")
-            IconButton(onClick = { route(dshSettings) }, modifier = Modifier.testTag("nav-settings")) {
-                Glyph(R.drawable.ic_settings, w("设置"), 22)
+            // DSH's own settings (owner, 2026-11-21); 嘟嘟's are the bottom bar's 设置. Through Relay DSH lists no section (no page of it opens there), and then the entry is not offered; a list that
+            // is merely not loaded yet on another connection does not hide it.
+            if (!(state.textOnly && dshSettingsRows(state.navigation).isEmpty())) {
+                Spacer(Modifier.width(8.dp))
+                val dshSettings = Route("navigation", w("DSH 设置"), "settings")
+                IconButton(onClick = { route(dshSettings) }, modifier = Modifier.testTag("nav-settings")) {
+                    Glyph(R.drawable.ic_settings, w("设置"), 22)
+                }
             }
         }
     }

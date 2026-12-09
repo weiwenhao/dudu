@@ -101,6 +101,38 @@ final class CoreStoreTests: XCTestCase {
         XCTAssertTrue(store.canReadConversation)
     }
 
+    func testTextOnlyHoldsWhileTheSameComputerReconnectsAndIsSetFromEveryReady() async {
+        let transport = StoreTransportFixture()
+        let store = DuduStore(repository: StoreComputerFixture(), client: transport)
+        XCTAssertFalse(store.isTextOnly)
+        await transport.answerReady(textOnly: true)
+        await store.start()
+        XCTAssertTrue(store.isTextOnly, "A connection that came through Relay says so in its ready answer.")
+
+        // The connection to the same computer is made again: the flag holds until the computer answers, so nothing flashes to enabled and nothing media is asked for in the gap.
+        await transport.holdNextConnection()
+        let reconnect = Task { await store.reconnect() }
+        await transport.waitForConnection()
+        XCTAssertEqual(store.status, .connecting)
+        XCTAssertTrue(store.isTextOnly)
+        await transport.answerReady(textOnly: false)
+        await transport.finishConnection()
+        await reconnect.value
+        XCTAssertEqual(store.status, .connected)
+        XCTAssertFalse(store.isTextOnly, "A ready that does not say it clears it: the computer was reached another way.")
+
+        // Another computer does not inherit it, and a computer that is forgotten leaves nothing behind.
+        await transport.answerReady(textOnly: true)
+        await store.reconnect()
+        XCTAssertTrue(store.isTextOnly)
+        store.activeComputer = Computer(id: "other", name: "Other", url: "http://127.0.0.1:3171", lastUsedAt: 0)
+        XCTAssertFalse(store.isTextOnly)
+        await store.reconnect()
+        XCTAssertTrue(store.isTextOnly)
+        store.activeComputer = nil
+        XCTAssertFalse(store.isTextOnly)
+    }
+
     func testAssistantOpensPersistedHistoryBeforeItsWatchRefresh() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -2426,6 +2458,8 @@ private actor StoreTransportFixture: DuduTransport {
     private var queues: [String: [JSONValue]] = [:]
     private var historyReplies: [String: JSONValue] = [:]
     private var historyPage: JSONValue?
+    /// What the computer's `ready` said of the connection: nil is a computer that says nothing, as every test but the Relay one has it.
+    private var readyTextOnly: Bool?
 
     func connect(
         endpoint: ConnectionEndpoint,
@@ -2609,6 +2643,15 @@ private actor StoreTransportFixture: DuduTransport {
     }
     func holdNextConnection() { shouldHoldConnection = true }
     func stopHoldingConnections() { shouldHoldConnection = false }
+    /// The next `ready` says the connection came through Relay (`textOnly: true`) or not.
+    func answerReady(textOnly: Bool) { readyTextOnly = textOnly }
+
+    func resolvedEndpoint() async -> ConnectionEndpoint? {
+        guard let readyTextOnly,
+              var endpoint = try? ConnectionEndpoint.parse("http://127.0.0.1:3170/?pair=" + String(repeating: "a", count: 43)) else { return nil }
+        endpoint.textOnly = readyTextOnly
+        return endpoint
+    }
     func failNextRequest(_ method: String, with failure: DuduFailure, disconnecting: Bool = false) {
         nextRequestFailures[method] = (failure, disconnecting)
     }

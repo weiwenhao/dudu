@@ -112,9 +112,14 @@ data class UiState(
     val changing: Set<String> = emptySet(),
     /** The plugin on the computer predates `navigation.get` (the iPhone's `NavigationAvailability.unsupported`): the drawer says why DSH's entries are missing. */
     val navigationUnsupported: Boolean = false,
+    /** A restricted Relay connection. Pictures may be enabled separately by the Relay operator. */
+    val textOnly: Boolean = false,
+    val relayImages: Boolean = false,
     /** What the search page remembers for this computer: the words searched for and when each conversation was opened (`SearchMemory`). */
     val searchMemory: SearchMemory = SearchMemory(),
 ) {
+    val allowsImages: Boolean get() = !textOnly || relayImages
+
     /** The connection guide stands in for the board (the iPhone's `needsConnectionGuide`): no computer yet, or one the app must not try again by itself (pairing, or a plugin to update). */
     val showsConnectionGuide: Boolean
         get() = conversationTitle == null &&
@@ -375,8 +380,16 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
             val retake = api
             if (app.dudu.android.background.DuduConnectionService.holding && retake != null) {
                 // The service held this phone's connection while the app was away: taking it back is a request of its own, not an events poll that is refused and waits (which showed a refresh every 30 s).
+                val current = generation
                 viewModelScope.launch {
-                    try { retake.connect(); eventCursor = 0 }
+                    try {
+                        retake.connect()
+                        persistConnectedRoutes(retake, current)
+                        if (current != generation) return@launch
+                        eventCursor = 0
+                        mutable.update { it.copy(textOnly = retake.textOnly, relayImages = retake.relayImages,
+                            navigation = if (retake.textOnly) withoutWebEntries(it.navigation) else it.navigation) }
+                    }
                     catch (error: Exception) { if (error is CancellationException) throw error; DuduLog.failure("connection.retake.fail", error) }
                     if (visible) {
                         startEvents()
@@ -437,9 +450,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         }
         // A scan or a form submission is a pairing even when we have seen that code before.
         val previousLink = if (pairing) state.value.computers.firstOrNull { it.id == computerId }?.link else null
-        val editedEndpoint = savedComputer?.takeIf { it.addressesEdited }?.let { Endpoint.parse(it.link) }
-            ?.takeIf { it.computerId == endpoint.computerId && it.deviceId == endpoint.deviceId }
-        val candidate = DuduApi(editedEndpoint ?: endpoint, endpoint.computerId ?: known, editedEndpoint != null)
+        val candidate = DuduApi(endpoint, endpoint.computerId ?: known)
         candidate.language = state.value.language
         // The computer already on screen, connected again (重新连接, the app back in front, a change of network): what is open stays open, as the iPhone's `reconnect` keeps it.
         val resuming = !pairing && known != null && known == computerId && state.value.computerId == known
@@ -448,7 +459,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         else it.copy(connecting = true, retrying = false, connected = false, busy = false, sending = false, refreshing = false,
             session = null, conversationTitle = null, opening = false, problem = null, computerUnavailable = false,
             boardLoadFailed = false, homeTab = HomeTab.Board, inboxWaiting = 0, inboxUnread = 0, changing = emptySet(),
-            navigationUnsupported = false) }
+            navigationUnsupported = false, textOnly = false, relayImages = false) }
         connectionJob = viewModelScope.launch {
             try {
                 previousApi?.let { runCatching { it.disconnect() } }
@@ -476,7 +487,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                 val savedLink = candidate.endpoint.storedLink()
                 vault.write("computer", json("id" to id, "name" to name, "link" to savedLink).toString())
                 if (next != generation) return@launch
-                val allComputers = state.value.computers.updating(SavedComputer(id, name, savedLink, candidate.preserveAddresses))
+                val allComputers = state.value.computers.updating(SavedComputer(id, name, savedLink))
                 vault.write("computers", JSONArray(allComputers.map { it.json() }).toString())
                 if (next != generation) return@launch
                 val cachedNavigation = vault.read("navigation-$id-${java.util.Locale.getDefault().language}")?.let { runCatching { JSONObject(it) }.getOrNull() } ?: json()
@@ -490,6 +501,9 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                     else it.copy(panel = null, session = null, conversationTitle = null, message = "", pending = null, route = null,
                         attachments = emptyList(), outbox = emptyList(), navigation = cachedNavigation, catalog = json())
                     kept.copy(initialized = true, computer = name,
+                    // What this connection says of itself; through Relay no page of DSH is opened, so what an earlier connection listed of them is not offered either.
+                    textOnly = candidate.textOnly, relayImages = candidate.relayImages,
+                    navigation = if (candidate.textOnly) withoutWebEntries(kept.navigation) else kept.navigation,
                     connected = true, connecting = false, retrying = false, home = cachedHome(it.scope),
                     // Another computer has another board: it opens on 进行中, as the iPhone's `BoardModel.reset` does.
                     scope = if (it.computerId == id) it.scope else Scope.Active,
@@ -575,10 +589,10 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun request(method: String, params: JSONObject = json(), timeoutSeconds: Long? = null) =
         value(method, params, timeoutSeconds) as? JSONObject ?: throw ApiFailure("PROTOCOL_ERROR")
 
-    /** Passive reads keep retrying for the same computer until their screen stops them. */
-    suspend fun read(method: String, params: JSONObject = json(), onRetry: () -> Unit = {}): JSONObject {
+    /** Passive reads keep retrying for the same computer until their screen stops them, or `stillWanted` says the answer is no longer to be had (a connection that turned text-only). */
+    suspend fun read(method: String, params: JSONObject = json(), stillWanted: () -> Boolean = { true }, onRetry: () -> Unit = {}): JSONObject {
         val computer = state.value.computerId
-        return retryConnectionRead(isCurrent = { computer == state.value.computerId }, onRetry = onRetry) {
+        return retryConnectionRead(isCurrent = { computer == state.value.computerId && stillWanted() }, onRetry = onRetry) {
             try {
                 request(method, params)
             } catch (error: CancellationException) {
@@ -663,10 +677,18 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun attachment(method: String, params: JSONObject): JSONObject {
         val key = "$method:$params"
         attachmentCache[key]?.let { return it }
-        val result = read(method, params)
+        // Stop retrying an attachment read if the current route no longer permits it.
+        fun refused() = api?.let { it.textOnly && TextMode.refuses(method, params, it.relayImages) } == true
+        if (refused()) throw ApiFailure("FORBIDDEN")
+        val result = read(method, params, stillWanted = { !refused() })
+        rememberAttachment(key, result)
+        return result
+    }
+
+    private suspend fun rememberAttachment(key: String, result: JSONObject) {
         // Pictures are small, but a delivered file read for its preview can be tens of MB: the cache holds at most 40 answers and 48 MB of data, and none over 8 MB.
         val bytes = result.optString("dataBase64", result.optString("data")).length.toLong()
-        if (bytes > 8L * 1024 * 1024) return result
+        if (bytes > 8L * 1024 * 1024) return
         attachmentWrites.withLock {
             attachmentCache[key] = result
             var held = attachmentCache.values.sumOf { it.optString("dataBase64", it.optString("data")).length.toLong() }
@@ -675,7 +697,6 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                 held -= attachmentCache.remove(oldest)?.let { it.optString("dataBase64", it.optString("data")).length.toLong() } ?: 0
             }
         }
-        return result
     }
 
     suspend fun openPage(page: String, target: String?, sessionId: String?): OpenPage {
@@ -832,22 +853,17 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         state.value.computers.find { it.id == id }?.let { connect(it.link) }
     }
 
-    suspend fun updateConnectionAddresses(id: String, values: List<ConnectionAddress>) {
-        val current = generation
-        val saved = state.value.computers.find { it.id == id } ?: throw ApiFailure("NOT_FOUND")
-        val endpoint = try { Endpoint.parse(saved.link).withAddresses(values) }
-            catch (_: Exception) { throw ApiFailure("INVALID_PARAMS") }
-        val probe = DuduApi(endpoint, id, preserveAddresses = true)
-        probe.language = state.value.language
-        val verified = try { probe.verifyAddresses() } finally { probe.retire() }
-        if (current != generation) throw CancellationException("Computer switched")
-        val updated = state.value.computers.map {
-            if (it.id == id) it.copy(link = verified.storedLink(), addressesEdited = true) else it
-        }
-        vault.write("computers", JSONArray(updated.map { it.json() }).toString())
-        if (current != generation) throw CancellationException("Computer switched")
-        mutable.update { it.copy(computers = updated) }
-        if (computerId == id) connect(verified.storedLink(), reportsFailure = true)
+    private suspend fun persistConnectedRoutes(client: DuduApi, current: Int) {
+        if (current != generation || client !== api) return
+        val saved = state.value.computers.find { it.id == computerId } ?: return
+        val link = client.endpoint.storedLink()
+        if (saved.link == link && !saved.addressesEdited) return
+        val updated = saved.copy(link = link, addressesEdited = false)
+        val computers = state.value.computers.map { if (it.id == saved.id) updated else it }
+        vault.write("computer", updated.json().toString())
+        if (current != generation) return
+        vault.write("computers", JSONArray(computers.map { it.json() }).toString())
+        if (current == generation) mutable.update { it.copy(computers = computers) }
     }
 
     fun forgetComputer(id: String) {
@@ -1836,6 +1852,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     val asked = System.nanoTime()
                     val batch = client.events(eventCursor)
+                    if (currentGeneration != generation) break
                     eventCursor = batch.getLong("cursor")
                     reconnects = 0
                     var changed = false
@@ -1854,7 +1871,9 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                     events.forEach { event ->
                         val topic = event.getString("topic")
                         val params = event.getJSONObject("params")
-                        if (topic == "session.snapshot") {
+                        if (topic == "routes.changed") {
+                            if (client.syncRoutes(params)) persistConnectedRoutes(client, currentGeneration)
+                        } else if (topic == "session.snapshot") {
                             val active = state.value.session
                             if (active != null && params.optString("watchId") == watchId &&
                                 params.optJSONObject("session")?.optString("id") == active.id) {
@@ -1883,15 +1902,12 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                     val again = System.nanoTime()
                     try {
                         client.connect()
+                        persistConnectedRoutes(client, currentGeneration)
                         if (currentGeneration != generation) break
-                        val savedLink = client.endpoint.storedLink()
-                        vault.write("computer", json("id" to computerId, "name" to state.value.computer, "link" to savedLink).toString())
-                        if (currentGeneration != generation) break
-                        val computers = state.value.computers.map { if (it.id == computerId) it.copy(link = savedLink) else it }
-                        vault.write("computers", JSONArray(computers.map { it.json() }).toString())
-                        if (currentGeneration != generation) break
-                        mutable.update { it.copy(computers = computers, problem = null, computerUnavailable = false,
-                            connectionFailure = null, pairingRequired = false) }
+                        // The computer may have been reached by another route this time, and so says another thing of how: through Relay or not.
+                        mutable.update { it.copy(problem = null, computerUnavailable = false,
+                            connectionFailure = null, pairingRequired = false, textOnly = client.textOnly, relayImages = client.relayImages,
+                            navigation = if (client.textOnly) withoutWebEntries(it.navigation) else it.navigation) }
                         eventCursor = 0
                         state.value.session?.let { active ->
                             val params = json("id" to active.id, "watchId" to active.watchId, "transcript" to true)

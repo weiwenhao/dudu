@@ -1,6 +1,7 @@
 package app.dudu.android.data
 
 import app.dudu.android.Route
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class SidebarNavigation(val primary: List<JSONObject>, val additional: List<JSONObject>)
@@ -11,6 +12,27 @@ enum class HomeTab(val routeName: String?) {
     companion object {
         fun forRoute(route: Route) = entries.firstOrNull { it.routeName == route.name }
     }
+}
+
+/**
+ * DSH's own sections of its settings as the plugin lists them, what DSH 设置 shows: not 嘟嘟's own pages (group `dudu`), and not the entry that opens this very list. A connection through Relay
+ * lists none (`withoutWebEntries`), and then the entry to the page is not offered.
+ */
+fun dshSettingsRows(navigation: JSONObject): List<JSONObject> = navigation.rows("settings").filter {
+    it.optString("group") != "dudu" && it.optJSONObject("open")?.optString("native") !in listOf("dudu-settings", "dsh-settings")
+}
+
+/**
+ * The navigation as a connection through Relay lists it, which is what the plugin sends there: no entry that opens a page of DSH (`open.web`), and not DSH's own settings, which are such pages.
+ * It is applied to what an earlier connection kept as well, so that a page which cannot be opened is not offered while the new list is still on its way.
+ */
+fun withoutWebEntries(navigation: JSONObject): JSONObject {
+    if (navigation.length() == 0) return navigation
+    fun kept(key: String) = JSONArray(navigation.rows(key).filter {
+        val native = it.optJSONObject("open")?.optString("native").orEmpty()
+        native.isNotEmpty() && native != "dsh-settings"
+    }.map { item -> item.copyJson().apply { optJSONObject("open")?.remove("web") } })
+    return navigation.copyJson().apply { put("sidebar", kept("sidebar")); put("views", kept("views")); put("settings", kept("settings")) }
 }
 
 /** The registry owns the destinations; the same primary/group contract as the iPhone owns their disclosure. */

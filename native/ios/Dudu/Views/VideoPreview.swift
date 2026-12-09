@@ -41,7 +41,10 @@ struct ConversationVideoThumbnail: View {
     @State private var opensWhenReady = false
     @Environment(\.scenePhase) private var scenePhase
 
+    private var isTextOnly: Bool { access?.isTextOnly == true }
+
     private struct LoadKey: Equatable {
+        let isTextOnly: Bool
         let target: DraftTarget?
         let attachment: TranscriptAttachment
         let connected: Bool
@@ -56,22 +59,26 @@ struct ConversationVideoThumbnail: View {
                 else { opensWhenReady = true; retryRevision += 1 }
             } label: {
                 Color.clear.aspectRatio(0.8, contentMode: .fit)
-                    .overlay { VideoThumbnail(video: video) }
                     .overlay {
-                        if loading && video == nil { DuduLoadingRing(color: .white).frame(width: 44, height: 44).background(.black.opacity(0.6), in: Circle()) }
+                        if isTextOnly && video == nil {
+                            DuduStyle.sheet.overlay { DuduIcon(.video, size: 28).foregroundStyle(DuduStyle.chatTertiary) }
+                        } else { VideoThumbnail(video: video) }
+                    }
+                    .overlay {
+                        if !isTextOnly && loading && video == nil { DuduLoadingRing(color: .white).frame(width: 44, height: 44).background(.black.opacity(0.6), in: Circle()) }
                     }
                     .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in min(width * 0.56, 260) }
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(video == nil && (loading || !canLoadAttachment))
+            .disabled(video == nil && (isTextOnly || loading || !canLoadAttachment))
             .modifier(MessagePendingIndicator(isPending: isPending))
             .accessibilityLabel(attachment.name)
-            if failure != nil { ConversationFailureView { opensWhenReady = true; retryRevision += 1 } }
+            if !isTextOnly && failure != nil { ConversationFailureView { opensWhenReady = true; retryRevision += 1 } }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .task(id: LoadKey(target: target, attachment: attachment, connected: canLoadAttachment, retry: retryRevision, active: scenePhase == .active)) {
+        .task(id: LoadKey(isTextOnly: isTextOnly, target: target, attachment: attachment, connected: canLoadAttachment, retry: retryRevision, active: scenePhase == .active)) {
             guard scenePhase == .active else { return }
             await load(openWhenReady: opensWhenReady)
         }
@@ -93,7 +100,7 @@ struct ConversationVideoThumbnail: View {
                 guard !Task.isCancelled, loadID == request else { return }
                 video = cached
             } else {
-                guard canLoadAttachment, let access, access.target == target, attachment.seq != nil || id.hasPrefix("queue:") else { return }
+                guard !isTextOnly, canLoadAttachment, let access, access.target == target, attachment.seq != nil || id.hasPrefix("queue:") else { return }
                 var parameters: [String: JSONValue] = ["attachmentId": .string(id)]
                 if let seq = attachment.seq { parameters["seq"] = .number(seq) }
                 let prepared = try await ReadRecovery.read(while: access.isCurrent) {

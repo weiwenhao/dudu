@@ -50,22 +50,29 @@ object AppDeclaration {
      * `board.push`: it reads the board again when the computer says `board.changed` (a turn ended, something was read, an issue changed).
      * `board.latest`: its chat rows are drawn as the plugin sends them, so it may be sent the owner's own last message as a row's preview and time (the newest message of either side).
      * `notifications.events`: it shows a `notification` event as a notification (its background connection, `DuduConnectionService`), where the iPhone is pushed by Apple.
+     * `relay`: it knows the `relay=<hostId>` route of a pairing link and of `ready.relay`, and the text mode of a connection that came through Relay (`ready.textOnly`: no pictures, videos or files).
      */
-    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models")
+    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models", "relay", "relay.images")
     @Volatile var version = ""
     @Volatile var build = ""
     fun json(): JSONObject = JSONObject().put("app", JSONObject().put("platform", "android").put("version", version).put("build", build))
         .put("capabilities", org.json.JSONArray(capabilities))
 }
 
-class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoint.computerId,
-    val preserveAddresses: Boolean = false) {
+class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoint.computerId) {
     @Volatile var endpoint: Endpoint = endpoint
         private set
     var language: String = ""
     private val connecting = Mutex()
     @Volatile private var retired = false
     fun retire() { retired = true; client.dispatcher.cancelAll() }
+
+    @Volatile private var facts = ConnectionFacts()
+    val textOnly: Boolean get() = facts.textOnly
+    val relayImages: Boolean get() = facts.relayImages
+
+    /** A request that a text-only connection must not make is refused here, before it is sent: the computer would refuse it too (`FORBIDDEN`), and Relay would. */
+    private fun requireFullConnection() { if (textOnly) throw ApiFailure("FORBIDDEN") }
 
     /** What one request met on its way, for the diagnostics: a connection made for it or one taken from the pool, and how long that one had lain idle. */
     private class Trace { @Volatile var fresh = false; @Volatile var idleMs: Long? = null }
@@ -110,7 +117,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
                 is IOException -> "CONNECTION_FAILED"
                 else -> throw error
             }
-            val route = routeFailure(code, endpoint.addresses.any { it.kind == "lan" }, endpoint.addresses.any { it.kind == "public" })
+            val route = routeFailure(code, endpoint.addresses.any { it.kind == ConnectionAddress.LAN }, endpoint.addresses.any { it.kind != ConnectionAddress.LAN })
             // A plain network failure keeps what was thrown, so that the diagnostics can still tell a refused connection from a reset one.
             throw when {
                 route != code -> ApiFailure(route)
@@ -123,44 +130,58 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
 
     private suspend fun establish(): JSONObject {
         var failure: Exception = ApiFailure("CONNECTION_FAILED")
-        for (kind in listOf("lan", "public")) {
+        // The local network first, then the public address, and Relay only after both.
+        for (kind in ConnectionAddress.KINDS) {
             val remaining = endpoint.addresses.filter { it.kind == kind }.toMutableList()
             while (remaining.isNotEmpty()) {
                 val address = try { firstVerified(remaining) }
                 catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    failure = e; break
+                    failure = failureOnRoute(kind, e); break
                 }
                 remaining.remove(address)
                 try {
                     return connectAt(endpoint.selecting(address)).also {
                         DuduLog.record("connection.route", state = kind, counts = mapOf(
-                            "lanAddressCount" to endpoint.addresses.count { it.kind == "lan" }.toLong(),
-                            "publicAddressCount" to endpoint.addresses.count { it.kind == "public" }.toLong()))
+                            "lanAddressCount" to endpoint.addresses.count { it.kind == ConnectionAddress.LAN }.toLong(),
+                            "publicAddressCount" to endpoint.addresses.count { it.kind == ConnectionAddress.PUBLIC }.toLong()))
                     }
                 }
                 catch (e: Exception) {
-                    if (e is CancellationException || e is ApiFailure && e.code in
-                        listOf("AUTH_FAILED", "UNAUTHORIZED", "IDENTITY_MISMATCH", "PROTOCOL_ERROR")) throw e
-                    failure = e
+                    if (e is CancellationException) throw e
+                    val failed = failureOnRoute(kind, e)
+                    if (failed is ApiFailure && failed.code in listOf("AUTH_FAILED", "UNAUTHORIZED", "IDENTITY_MISMATCH", "PROTOCOL_ERROR")) throw failed
+                    failure = failed
                 }
             }
         }
         throw failure
     }
 
-    suspend fun verifyAddresses(): Endpoint {
-        var failure: Exception = ApiFailure("CONNECTION_FAILED")
-        for (kind in listOf("lan", "public")) {
-            val routes = endpoint.addresses.filter { it.kind == kind }
-            if (routes.isEmpty()) continue
-            try { return endpoint.selecting(firstVerified(routes)) }
-            catch (e: Exception) {
-                if (e is CancellationException) throw e
-                failure = e
-            }
-        }
-        throw failure
+    /**
+     * What a route that did not answer leaves as the connection's failure. Relay in front of a computer that is not there says its own words (`HOST_OFFLINE`, a refusal of a request's shape, or the
+     * error page of the server in front of it, which is no answer the app can read), and no screen has a text for those: to the person it is the connection that failed, as any other route's
+     * failure is, so the app tries again by itself. Only a computer that was reached and said no (a token or an identity that does not fit) is told as it is.
+     */
+    private fun failureOnRoute(kind: String, error: Exception): Exception =
+        if (kind == ConnectionAddress.RELAY && error is ApiFailure && error.code !in listOf("AUTH_FAILED", "UNAUTHORIZED", "IDENTITY_MISMATCH"))
+            ApiFailure("CONNECTION_FAILED")
+        else error
+
+    private fun JSONObject.connectionRoutes(): List<ConnectionAddress> = getJSONArray("addresses").objects().map {
+        ConnectionAddress.parse(it.getString("url"), it.getString("kind"))
+    }
+
+    suspend fun syncRoutes(params: JSONObject): Boolean = connecting.withLock {
+        val current = endpoint
+        val computer = current.computerId ?: return@withLock false
+        val routes = ConnectionFacts.parse(params)
+        val updated = runCatching {
+            current.identified(computer, current.deviceId, params.connectionRoutes(), routes.relayHostId, routes.relayEnabled)
+        }.getOrNull() ?: return@withLock false
+        if (current.addresses == updated.addresses) return@withLock false
+        endpoint = updated
+        true
     }
 
     private suspend fun connectAt(candidate: Endpoint): JSONObject {
@@ -173,13 +194,13 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
         if (expected != null && computer.getString("id") != expected ||
             candidate.deviceId != null && ready.optString("deviceId") != candidate.deviceId)
             throw ApiFailure("IDENTITY_MISMATCH")
+        val facts = ConnectionFacts.parse(ready)
         endpoint = try {
             require(computer.getString("name").isNotBlank())
-            val routes = if (!preserveAddresses && computer.has("addresses")) computer.getJSONArray("addresses").objects().map {
-                ConnectionAddress.parse(it.getString("url"), it.getString("kind"))
-            } else null
-            candidate.identified(computer.getString("id"), ready.nullableString("deviceId"), routes)
+            val routes = if (computer.has("addresses")) computer.connectionRoutes() else null
+            candidate.identified(computer.getString("id"), ready.nullableString("deviceId"), routes, facts.relayHostId, facts.relayEnabled)
         } catch (_: Exception) { throw ApiFailure("PROTOCOL_ERROR") }
+        this.facts = facts
         return computer
     }
 
@@ -223,6 +244,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
 
     /** `timeoutSeconds` bounds the whole request (the iPhone's `timeoutSeconds`); without it a request waits as long as the connection's own read timeout lets it. */
     suspend fun requestValue(method: String, params: JSONObject = JSONObject(), timeoutSeconds: Long? = null): Any {
+        if (facts.let { it.textOnly && TextMode.refuses(method, params, it.relayImages) }) throw ApiFailure("FORBIDDEN")
         val id = UUID.randomUUID().toString()
         val body = json("id" to id, "method" to method, "params" to params)
         val envelope = try { postAt("/api/v1/request", body, timeoutSeconds = timeoutSeconds) }
@@ -289,11 +311,13 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
         post("events", json("cursor" to cursor, "waitMs" to 25000))
 
     suspend fun disconnect() {
+        facts = ConnectionFacts()
         postAt("/api/v1/disconnect", JSONObject(), timeoutSeconds = 2, allowRetired = true)
     }
 
     suspend fun upload(id: String, name: String, length: Long?, open: () -> java.io.InputStream): JSONObject = withContext(Dispatchers.IO) {
         if (retired) throw CancellationException("Computer switched")
+        requireFullConnection()
         val requestId = UUID.randomUUID().toString()
         val body = object : RequestBody() {
             override fun contentType() = "application/octet-stream".toMediaType()
@@ -342,6 +366,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
 
     suspend fun video(params: JSONObject, open: () -> java.io.OutputStream): String = withContext(Dispatchers.IO) {
         if (retired) throw CancellationException("Computer switched")
+        requireFullConnection()
         val request = Request.Builder().url("${endpoint.origin}/api/v1/file/video")
             .header("Authorization", "Bearer ${endpoint.token}").header("X-Dudu-Request-ID", UUID.randomUUID().toString())
             .header("X-Dudu-Client", "android")
@@ -370,6 +395,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
     }
 
     suspend fun openPage(page: String, target: String?, sessionId: String?, computerId: String): OpenPage {
+        requireFullConnection()
         val value = postAt("/web/open", json("page" to page).apply {
             target?.let { put("target", it) }; sessionId?.let { put("sessionId", it) }
         })

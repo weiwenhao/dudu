@@ -58,7 +58,8 @@ fun ComposerMenu(session: Session, state: UiState, model: DuduViewModel, dismiss
                 listOf(Triple(DuduGlyphs.image, w("照片"), AttachmentKind.Photos),
                     Triple(DuduGlyphs.video, w("发送视频"), AttachmentKind.Video),
                     Triple(DuduGlyphs.attach, w("文件"), AttachmentKind.File)).forEach { (icon, label, kind) ->
-                    val enabled = !state.sending && if (kind == AttachmentKind.Photos) canAddPhotos else canAddFiles
+                    // Text mode (Relay) takes no picture, video or file to the computer: the three are greyed and cannot be pressed, as when the limit is reached or a file is on its way.
+                    val enabled = !state.sending && if (kind == AttachmentKind.Photos) state.allowsImages && canAddPhotos else !state.textOnly && canAddFiles
                     Surface(onClick = { pick(kind) }, enabled = enabled,
                         shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
                         Box(Modifier.size(80.dp), contentAlignment = Alignment.Center) {
