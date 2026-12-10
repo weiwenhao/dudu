@@ -156,6 +156,18 @@ test('the computer signs in, is answered over HTTP/2, and hands only the native 
   await upgraded;
   await ask(relay.tunnels[1], { ':path': '/api/v1/connect', 'x-dudu-relay-mode': 'text' });
   assert.equal(seen.at(-1).relayMarker, 'images', 'only the tunnel handshake can enable images');
+  client.stop();
+  relay.mode = 'full';
+  const full = new Promise<void>((resolve) => { relay.onTunnel = resolve; });
+  client.start();
+  await full;
+  for (const path of ['/api/v1/file/video', '/web/open', '/ui/session/assets/main.js']) {
+    assert.equal((await ask(relay.tunnels[2], { ':path': path, 'x-dudu-relay-mode': 'text' })).status, 200);
+    assert.equal(seen.at(-1).relayMarker, 'full');
+    if (!path.startsWith('/api/')) assert.equal(seen.at(-1).host, hostId + '.' + new URL(relay.url).host);
+  }
+  assert.equal((await ask(relay.tunnels[2], { ':path': '/outside' })).status, 404);
+
 });
 
 test('a request that Relay cancels is cancelled on this computer too, and a dropped connection is tried again with the backoff', async (t) => {

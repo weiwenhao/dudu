@@ -52,7 +52,7 @@ limit); durations are Go durations (`90s`, `10m`, `1h`). A value that does not p
 | `RELAY_ADMIN` | `127.0.0.1:8081` | admin listener (`/metrics`, `/healthz`); empty turns it off. No authentication: keep it on loopback |
 | `RELAY_DOMAIN` | `dudu-relay.nature-lang.cn` | root domain; computers are `<hostId>.<domain>` |
 | `RELAY_MODE` | `text` | `text`: text only (no pictures, video, files, DSH web pages; size caps on RPC). `full`: lifts that |
-| `RELAY_IMAGE_HOSTS` | empty | Comma-separated, exact `<hostId>.<domain>` names that can use native image RPCs without byte-rate limits |
+| `RELAY_IMAGE_HOSTS` | empty | Computer IDs or exact computer hostnames with full transfers and no bandwidth or monthly quota limits |
 | `RELAY_DATA` | `./data` | directory of the SQLite file (the Docker image sets `/data`) |
 | `RELAY_TRUSTED_PROXIES` | loopback, `10/8`, `172.16/12`, `192.168/16`, `fc00::/7` | peers whose `X-Forwarded-For` is believed (comma separated CIDRs) |
 | `RELAY_LOG_LEVEL` / `RELAY_LOG_FORMAT` | `info` / `text` | `debug`…`error`; `text` or `json`. Logs go to stderr |
@@ -76,14 +76,13 @@ limit); durations are Go durations (`90s`, `10m`, `1h`). A value that does not p
 | `RELAY_TEXT_REQUEST_MAX` / `RELAY_TEXT_RESPONSE_MAX` | `1MiB` / `4MiB` | text mode: caps on `/api/v1/request` |
 | `RELAY_PING_EVERY` / `RELAY_PING_TIMEOUT` | `15s` / `10s` | liveness: a ping this often, a computer that does not answer within the timeout is dropped |
 
-`RELAY_IMAGE_HOSTS` accepts a list such as
-`abcdefghijklmnop.dudu-relay.nature-lang.cn,qrstuvwxyz234567.dudu-relay.nature-lang.cn`.
-Only exact computer hostnames under `RELAY_DOMAIN` are accepted. The root and wildcard entries are
-invalid. The key verified during registration determines the computer's identity. An entry selects
-`images` mode in both the tunnel handshake and request forwarding, with the global, computer and
-phone byte-rate buckets skipped. Monthly quotas still count those bytes. Authentication, source
-request rates, concurrency, bans, the general body limit and idle timeouts still apply. The plugin
-continues to deny video, generic file transfers and DSH pages on these tunnels.
+Paste the 16-character ID from the Relay row in Desktop or either phone app into
+`RELAY_IMAGE_HOSTS`. Existing complete computer hostnames under `RELAY_DOMAIN` also work.
+Separate entries with commas and restart Relay to apply changes. Each listed computer’s
+authenticated tunnel advertises `full`. It carries all supported attachments, including video playback,
+file uploads and authenticated pages. Relay records the bytes for each computer and the service total.
+Listed computers are exempt from bandwidth limits, monthly quotas and Relay’s general body-size
+limit. Pairing, page sessions, bans, source request throttling, concurrency and idle timeouts still apply.
 
 ## What Relay does with a request
 
@@ -102,12 +101,10 @@ For `https://<hostId>.<domain>/…` (anything else is `404`), in this order:
    | `/ui/…` | exactly one cookie `dudu_ui=<43 characters>` |
 
    A bad shape is `401 RELAY_AUTH` and is not forwarded (a source sending many is `429`).
-3. **Restricted modes** (`text` by default or `images` for an allowlisted host): `/web/open`, `/ui/…` and everything under
-   `/api/v1/file/` (upload, video, video cover, video stream and its tickets) are `403 TEXT_ONLY`;
-   the text mode caps `/api/v1/request` at 1 MiB in and 4 MiB out. In image mode the plugin sends and
-   reads photos over that same RPC endpoint, using its existing attachment validation.
+3. **Text mode.** Unlisted computers on the public service cannot serve `/web/open`, `/ui/…`
+   or `/api/v1/file/…`. Text-mode RPCs are limited to 1 MiB in and 4 MiB out.
 4. **The computer.** None, or offline, is `503 HOST_OFFLINE` with `Retry-After: 5` (Relay does not say
-   which). Then the computer's monthly quota (`429 QUOTA`) and its requests in flight (`429 BUSY`).
+   which). Then the applicable monthly quota (`429 QUOTA`) and its requests in flight (`429 BUSY`).
 5. **Forward.** Hop-by-hop headers and anything that says who is behind Relay (`X-Forwarded-*`,
    `Forwarded`, `X-Real-IP`, `X-Dudu-Relay*`) are dropped; the phone's `Host` becomes the HTTP/2
    `:authority`; the answer's `Set-Cookie` loses its `Domain` attribute (so one computer cannot plant
@@ -149,7 +146,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/dudu-relay.nature-lang.cn/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/dudu-relay.nature-lang.cn/privkey.pem;
 
-    client_max_body_size 130m;        # a little over the 128 MiB Relay allows
+    client_max_body_size 0;           # Relay applies body limits per route and computer
 
     location / {
         proxy_pass http://dudu_relay; # no URI part: the request target goes through exactly as it came
@@ -245,7 +242,7 @@ to the previous Relay. Back up the database, build the new server image, provisi
 the one-off command above against the shared data volume, then switch the running container to
 that image. Only the new server enforces enrollment. A computer that connected to the previous
 server must complete the challenge once with a capable plugin, using its existing computer key.
-Old traffic records and the image allowlist grant no enrollment. With an empty batch table the
+Old traffic records and the full-access allowlist grant no enrollment. With an empty batch table the
 new server denies all first enrollments. A source build without a release helper can reconnect
 with an already enrolled key. For self-hosted first enrollment, build a matching plugin with
 `DUDU_RELAY_RELEASE_SEED` and `DUDU_RELAY_BUILD_ORIGIN` set to the self-hosted HTTPS origin
@@ -291,9 +288,9 @@ the client and the computer as the server (no TLS, no `h2c` upgrade: the client 
 gives `pub=A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg`, hostId `kzdvvj2umnduyauf`, and for
 `ts=1800000000`, `id=AAAAAAAAAAAAAAAAAAAAAA` the header in `internal/tunnel/endpoint_test.go`.
 
-The plugin uses the authenticated tunnel's `images` mode for its local image policy. A phone that
-declares `relay` and `relay.images` gets `ready.relayImages: true` over that tunnel. The legacy
-`ready.textOnly` flag remains true so older apps keep their existing restrictions.
+A `full` handshake enables the ordinary native API and authenticated page routes. The phone’s
+`ready` omits the `textOnly` restriction. Desktop still understands older relays that explicitly
+advertise `images`. Unknown or absent modes select text-only access.
 
 Things found by running Node 24's `http2` server on the upgraded socket:
 - The first bytes of the HTTP/2 preface arrive together with the 101: Node gives them as `head` in the

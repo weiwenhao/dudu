@@ -182,7 +182,7 @@ export function createRelayClient({
   const signature = () => JSON.stringify(Object.entries(networkInterfaces())
     .flatMap(([name, list]) => (list ?? []).filter((item) => !item.internal && !item.address.startsWith('fe80:')).map((item) => `${name}:${item.address}`)).sort());
 
-  function forward(stream, headers, images) {
+  function forward(stream, headers, mode) {
     const reply = (code, name) => {
       if (stream.destroyed || stream.headersSent) return;
       const body = Buffer.from(JSON.stringify({ ok: false, error: { code: name, message: 'Not available.' } }));
@@ -190,7 +190,11 @@ export function createRelayClient({
       stream.end(body);
     };
     const path = String(headers[':path'] ?? '');
-    if (!ALLOWED_PATH.test(path) || path.includes('..')) { stream.resume(); reply(404, 'NOT_FOUND'); return; }
+    const pathname = path.split('?', 1)[0];
+    const page = mode === 'full' && (pathname === '/web/open' || pathname.startsWith('/ui/'));
+    const cleanPage = page && !/[\\\s#]/u.test(path) && !/%(?:2e|2f|5c)/iu.test(pathname)
+      && !pathname.split('/').some((part) => part === '.' || part === '..');
+    if (!cleanPage && (!ALLOWED_PATH.test(path) || path.includes('..'))) { stream.resume(); reply(404, 'NOT_FOUND'); return; }
     const port = forwardPort?.();
     if (!port) { stream.resume(); reply(503, 'UPSTREAM_UNAVAILABLE'); return; }
     let done = false;
@@ -198,9 +202,9 @@ export function createRelayClient({
       host: '127.0.0.1', port, method: String(headers[':method'] ?? 'GET'), path, agent: loopback,
       headers: {
         ...stripped(headers, (name) => name === 'host' || name === 'expect' || name.startsWith('x-forwarded-') || name.startsWith('x-dudu-relay')),
-        host: `127.0.0.1:${port}`,
+        host: page ? `${hostId}.${target.host}` : `127.0.0.1:${port}`,
         // Use the Relay's upgrade response for this tunnel only. Never accept a phone's mode header.
-        ...(images ? { 'x-dudu-relay-mode': 'images' } : {}),
+        ...(['full', 'images'].includes(mode) ? { 'x-dudu-relay-mode': mode } : {}),
       },
     });
     upstream.on('response', (response) => {
@@ -218,10 +222,10 @@ export function createRelayClient({
     pipeline(stream, upstream, () => {});
   }
 
-  function serve(socket, images) {
+  function serve(socket, mode) {
     if (typeof http2.performServerHandshake !== 'function') throw new Error('This Node.js cannot serve HTTP/2 on an existing connection.');
     const session = http2.performServerHandshake(socket, SESSION_OPTIONS);
-    session.on('stream', (stream, headers) => forward(stream, headers, images));
+    session.on('stream', (stream, headers) => forward(stream, headers, mode));
     return session;
   }
 
@@ -281,7 +285,7 @@ export function createRelayClient({
         socket.setNoDelay(true);
         if (head?.length) socket.unshift(head);
         let session;
-        try { session = serve(socket, response.headers['x-dudu-relay-mode'] === 'images'); }
+        try { session = serve(socket, response.headers['x-dudu-relay-mode']); }
         catch (error) { log('serve', error); end(attempt); return; }
         attempt.session = session;
         attempt.lastSeen = now();

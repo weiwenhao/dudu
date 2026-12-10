@@ -41,7 +41,10 @@ struct ConversationImageThumbnail: View {
 
     var body: some View {
         Button {
-            if image != nil { isPreviewPresented = true }
+            if image != nil && loadedKey == imageKey { isPreviewPresented = true }
+            else if !allowsImages {
+                TopToast.shared.show(DuduToastMessage(text: L10n.text("Relay 模式下无法传输图片"), kind: .error, duration: .seconds(5), showsClose: false))
+            }
             else { Task { await load() } }
         } label: {
             ConversationMediaThumbnail(alignment: alignment, tileShape: tileShape) {
@@ -55,7 +58,7 @@ struct ConversationImageThumbnail: View {
             }
         }
         .buttonStyle(DuduQuietPressStyle())
-        .disabled(showsLoading || (image == nil && (!canLoadAttachment || !allowsImages)))
+        .disabled(showsLoading || (image == nil && allowsImages && !canLoadAttachment))
         .modifier(MessagePendingIndicator(isPending: isPending))
         .frame(maxWidth: .infinity, alignment: alignment)
         .accessibilityLabel(attachment.name)

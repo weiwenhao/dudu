@@ -23,7 +23,7 @@ type Config struct {
 	Admin          string // local admin listener; empty turns it off
 	Domain         string
 	Mode           edge.Mode
-	ImageHosts     map[string]struct{}
+	FullHosts      map[string]struct{}
 	DataDir        string
 	TrustedProxies []netip.Prefix
 	LogLevel       slog.Level
@@ -150,13 +150,13 @@ func ConfigFromEnv(env Lookup) (Config, error) {
 		hosts := make(map[string]struct{})
 		for _, name := range strings.Split(v, ",") {
 			host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
-			id, ok := strings.CutSuffix(host, suffix)
-			if !ok || !tunnel.ValidHostID(id) {
-				return fmt.Errorf("%q must be an exact computer hostname under %s", host, c.Domain)
+			id := strings.TrimSuffix(host, suffix)
+			if !tunnel.ValidHostID(id) {
+				return fmt.Errorf("%q must be a computer ID or an exact computer hostname under %s", host, c.Domain)
 			}
 			hosts[id] = struct{}{}
 		}
-		c.ImageHosts = hosts
+		c.FullHosts = hosts
 		return nil
 	})
 	each("RELAY_TRUSTED_PROXIES", func(v string) error {

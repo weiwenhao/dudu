@@ -3,6 +3,7 @@ import SwiftUI
 struct ComputerConnectionView: View {
     @ObservedObject var store: DuduStore
     let computerID: String
+    @State private var copiedRelayID: String?
 
     private var computer: Computer? { store.computers.first { $0.id == computerID } }
     private var isActive: Bool { store.activeComputer?.id == computerID }
@@ -11,7 +12,7 @@ struct ComputerConnectionView: View {
     var body: some View {
         ScrollView {
             if let computer {
-                let addresses = computer.connectionAddresses.filter { $0.kind != .relay }
+                let addresses = computer.connectionAddresses
                 VStack(spacing: 22) {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 12) {
@@ -71,6 +72,10 @@ struct ComputerConnectionView: View {
                 .padding(.bottom, 28)
             }
         }
+        .task(id: copiedRelayID) {
+            guard copiedRelayID != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)); copiedRelayID = nil } catch { }
+        }
         .background(DuduStyle.settingsBackground.ignoresSafeArea())
         .navigationBarBackButtonHidden(false)
         .minimalBackButton()
@@ -100,7 +105,6 @@ struct ComputerConnectionView: View {
         .foregroundStyle(DuduStyle.muted)
     }
 
-    /// Read-only LAN and public addresses synced from the computer. Relay stays an automatic background route and is shown only via `connectionState` when active.
     private func addressesCard(_ computer: Computer, addresses: [ConnectionAddress]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n.text("连接地址"))
@@ -113,17 +117,35 @@ struct ComputerConnectionView: View {
                     if index > 0 { Divider().overlay(DuduStyle.line) }
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text(address.kind == .lan ? L10n.text("内网地址") : L10n.text("公网地址"))
+                            Text(address.kind == .relay ? RelayRoute.name : address.kind == .lan ? L10n.text("内网地址") : L10n.text("公网地址"))
                             Spacer(minLength: 8)
-                            if status == .connected, address.url == computer.displayAddress {
+                            if status == .connected, address.kind == .relay ? computer.lastRouteIsRelay : address.url == computer.displayAddress {
                                 Text(L10n.text("使用中")).font(.system(size: 12))
                                     .accessibilityIdentifier("computer.connection.in-use")
                             }
                         }
-                        Text(address.url)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(DuduStyle.muted)
-                            .textSelection(.enabled)
+                        if address.kind == .relay {
+                            if let id = RelayRoute.hostID(inHost: URLComponents(string: address.url)?.host ?? "") {
+                                HStack(spacing: 6) {
+                                    Text(verbatim: id).font(.system(size: 12, design: .monospaced))
+                                    Button {
+                                        UIPasteboard.general.string = id
+                                        copiedRelayID = id
+                                    } label: {
+                                        DuduIcon(copiedRelayID == id ? .check : .copy, size: 16)
+                                            .frame(width: 36, height: 28).contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(L10n.text("复制"))
+                                }
+                                .foregroundStyle(DuduStyle.muted)
+                            }
+                        } else {
+                            Text(address.url)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(DuduStyle.muted)
+                                .textSelection(.enabled)
+                        }
                     }
                     .padding(.vertical, 14)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -23,8 +23,6 @@ type Mode string
 const (
 	// ModeText carries text only: no pictures, video or files, no DSH web pages, and a size cap on RPC.
 	ModeText Mode = "text"
-	// ModeImages allows the native image RPCs and exempts the host from byte rate limits.
-	ModeImages Mode = "images"
 	// ModeFull lifts those limits (for a Relay someone runs for themselves).
 	ModeFull Mode = "full"
 )
@@ -48,15 +46,15 @@ type TunnelEndpoint interface {
 type Config struct {
 	Domain         string // root domain; computers are <hostId>.<Domain>
 	Mode           Mode
-	ImageHosts     map[string]struct{} // host IDs from the configured exact hostname allowlist
+	FullHosts     map[string]struct{} // host IDs from the configured exact hostname allowlist
 	TrustedProxies []netip.Prefix
 	Limits         Limits
 }
 
 // ModeForHost is shared by the edge and the tunnel registration.
 func (c Config) ModeForHost(hostID string) Mode {
-	if _, ok := c.ImageHosts[hostID]; ok {
-		return ModeImages
+	if _, ok := c.FullHosts[hostID]; ok {
+		return ModeFull
 	}
 	if c.Mode == ModeFull {
 		return ModeFull

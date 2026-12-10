@@ -109,7 +109,7 @@ type harness struct {
 	usage   *edge.Usage
 }
 
-func newHarness(mode edge.Mode, tune func(*edge.Limits), tunnels fakeTunnels, imageHosts ...string) *harness {
+func newHarness(mode edge.Mode, tune func(*edge.Limits), tunnels fakeTunnels, fullHosts ...string) *harness {
 	lim := edge.DefaultLimits()
 	if tune != nil {
 		tune(&lim)
@@ -117,11 +117,11 @@ func newHarness(mode edge.Mode, tune func(*edge.Limits), tunnels fakeTunnels, im
 	hr := &harness{tunnels: tunnels}
 	hr.bans = edge.NewBans(nil, nil)
 	hr.usage = edge.NewUsage(nil, lim.GlobalMonth, lim.HostMonth, nil)
-	hosts := make(map[string]struct{}, len(imageHosts))
-	for _, id := range imageHosts {
+	hosts := make(map[string]struct{}, len(fullHosts))
+	for _, id := range fullHosts {
 		hosts[id] = struct{}{}
 	}
-	hr.h = edge.New(edge.Config{Domain: domain, Mode: mode, ImageHosts: hosts, TrustedProxies: edge.DefaultTrustedProxies, Limits: lim},
+	hr.h = edge.New(edge.Config{Domain: domain, Mode: mode, FullHosts: hosts, TrustedProxies: edge.DefaultTrustedProxies, Limits: lim},
 		edge.Deps{Tunnels: tunnels, Bans: hr.bans, Usage: hr.usage})
 	return hr
 }

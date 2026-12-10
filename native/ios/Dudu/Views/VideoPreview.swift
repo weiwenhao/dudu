@@ -64,7 +64,7 @@ struct ConversationVideoThumbnail: View {
         if let seq = attachment.seq { params["seq"] = .number(seq) }
         return params
     }
-    /// Through Relay (`DuduStore.isTextOnly`) no video and no cover is asked for: a video already on the phone plays as ever, any other is the empty tile with the video glyph, with nothing loading and nothing to tap.
+    /// Through Relay (`DuduStore.isTextOnly`) no video and no cover is asked for: a video already on the phone plays as ever, any other is the empty tile with the video glyph, with a restriction toast on tap.
     private var isTextOnly: Bool { access?.isTextOnly == true }
     private var canPlay: Bool {
         key != nil && loadedKey == key && (localVideo != nil || (canLoadAttachment && parameters != nil && !isTextOnly))
@@ -80,7 +80,9 @@ struct ConversationVideoThumbnail: View {
 
     var body: some View {
         Button {
-            previewing = true
+            if isTextOnly && !canPlay {
+                TopToast.shared.show(DuduToastMessage(text: L10n.text("Relay 模式下无法传输视频"), kind: .error, duration: .seconds(5), showsClose: false))
+            } else { previewing = true }
         } label: {
             ConversationMediaThumbnail(alignment: alignment) {
                 if key != nil, loadedKey == key, !isTextOnly || localVideo != nil {
@@ -93,7 +95,7 @@ struct ConversationVideoThumbnail: View {
             }
         }
         .buttonStyle(DuduQuietPressStyle())
-        .disabled(!canPlay)
+        .disabled(!isTextOnly && !canPlay)
         .modifier(MessagePendingIndicator(isPending: isPending))
         .accessibilityLabel(attachment.name)
         .frame(maxWidth: .infinity, alignment: alignment)

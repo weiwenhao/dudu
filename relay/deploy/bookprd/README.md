@@ -37,8 +37,8 @@ For the first switch to the enrollment-capable image, distribute the matching de
 (`relay/Dockerfile` itself has not been built anywhere yet.) Admin commands run inside the container: `docker exec dudu-relay /dudu-relay stats` (also `ban-host`, `ban-ip`,
 `list-bans`, `quota`).
 
-The image allowlist is read on startup. Set `RELAY_IMAGE_HOSTS` in `/opt/dudu-relay/.env` to the
-comma-separated computer subdomains and recreate the Relay container with the new binary and Compose
+The full-access allowlist is read on startup. Set `RELAY_IMAGE_HOSTS` in `/opt/dudu-relay/.env` to the
+comma-separated computer IDs or exact computer subdomains and recreate the Relay container with the new binary and Compose
 file. With an empty value, the public service keeps its text policy for every computer. Updating the
 allowlist can briefly reconnect computers, since the policy is sent during tunnel registration.
 

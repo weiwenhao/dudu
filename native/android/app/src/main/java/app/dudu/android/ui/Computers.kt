@@ -2,6 +2,11 @@
 
 package app.dudu.android.ui
 
+import android.content.ClipData
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -126,13 +131,13 @@ fun ComputersScreen(state: UiState, model: DuduViewModel) {
 
 /**
  * A computer's connection, the iPhone's `ComputerConnectionView`: 连接状态 (a dot, 已连接 · {address}, 正在连接… or 未连接), its read-only addresses synced from the computer (内网地址 / 公网地址,
- * 使用中 by the one in use, the address itself in monospace). Relay stays an automatic background route and appears only inside 连接状态 when active.
+ * 使用中 by the one in use, the address itself in monospace). Relay shows its copyable computer ID.
  */
 @Composable
 fun ComputerScreen(route: Route, state: UiState, model: DuduViewModel) {
     val saved = state.computers.find { it.id == route.target }
     val endpoint = remember(saved?.link) { saved?.let { runCatching { Endpoint.parse(it.link) }.getOrNull() } }
-    val addresses = remember(endpoint) { endpoint?.addresses.orEmpty().filter { it.kind != ConnectionAddress.RELAY } }
+    val addresses = endpoint?.addresses.orEmpty()
     val active = state.computerId == saved?.id
     val connecting = active && state.connectionInFlight
     val connected = active && state.connected
@@ -161,11 +166,13 @@ fun ComputerScreen(route: Route, state: UiState, model: DuduViewModel) {
                             if (index > 0) HorizontalDivider(thickness = .5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                             Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(if (address.kind == "lan") w("内网地址") else w("公网地址"), Modifier.weight(1f), fontSize = 15.sp)
+                                    Text(when (address.kind) { ConnectionAddress.RELAY -> Relay.NAME; "lan" -> w("内网地址"); else -> w("公网地址") }, Modifier.weight(1f), fontSize = 15.sp)
                                     if (connected && address.origin == endpoint?.origin)
                                         Text(w("使用中"), Modifier.testTag("computer-address-in-use"), fontSize = 12.sp)
                                 }
-                                SelectionContainer {
+                                if (address.kind == ConnectionAddress.RELAY) {
+                                    Relay.hostId(address.origin)?.let { RelayIdRow(it) }
+                                } else SelectionContainer {
                                     Text(address.origin, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -180,6 +187,27 @@ fun ComputerScreen(route: Route, state: UiState, model: DuduViewModel) {
                     else { DuduLog.record("computer.switch"); model.selectComputer(saved.id) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RelayIdRow(id: String) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copied by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) { delay(2_000); copied = false }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(id, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        IconButton(onClick = {
+            scope.launch {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("", id)))
+                copied = true
+            }
+        }, modifier = Modifier.size(36.dp, 28.dp)) {
+            Glyph(if (copied) DuduGlyphs.check else DuduGlyphs.copy, w("复制"), 16, MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

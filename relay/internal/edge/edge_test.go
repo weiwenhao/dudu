@@ -11,7 +11,7 @@ import (
 	"github.com/weiwenhao/dudu/relay/internal/edge"
 )
 
-func TestImageHostExemptsByteRatesOnly(t *testing.T) {
+func TestAllowlistedHostTransfersMediaBeyondRateAndQuota(t *testing.T) {
 	const size = 1<<20 + 1
 	hr := newHarness(edge.ModeText, func(l *edge.Limits) {
 		l.GlobalRate, l.HostRate, l.PhoneRate = 1, 1, 1
@@ -30,13 +30,11 @@ func TestImageHostExemptsByteRatesOnly(t *testing.T) {
 	hr.h.ServeHTTP(rec, req)
 	mustPass(t, rec, 200)
 	if hr.h.Stats().BytesToHost != size || !hr.usage.Meter(hostA).Exhausted() {
-		t.Fatal("the unthrottled transfer must still count against the monthly quota")
+		t.Fatal("unthrottled transfers must still appear in usage")
 	}
-	if got := hr.do(request{host: hostA, target: "/api/v1/request", header: bearer}); errorCode(got) != "QUOTA" {
-		t.Fatalf("got %d %s, want QUOTA", got.Code, got.Body)
-	}
+	mustPass(t, hr.do(request{host: hostA, target: "/api/v1/request", header: bearer}), 200)
 	for _, target := range []string{"/api/v1/file/video", "/api/v1/file/upload", "/web/open"} {
-		mustPass(t, hr.do(request{host: hostA, target: target, header: bearer}), 403)
+		mustPass(t, hr.do(request{host: hostA, target: target, header: bearer}), 200)
 	}
 	mustPass(t, hr.do(request{host: hostB, target: "/api/v1/request", body: size,
 		header: merge(bearer, hdr("X-Dudu-Relay-Mode", "images", "X-Forwarded-Host", hostA+"."+domain))}), 413)

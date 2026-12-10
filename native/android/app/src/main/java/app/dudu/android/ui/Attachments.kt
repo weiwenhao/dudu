@@ -380,7 +380,11 @@ fun Attachment(sessionId: String, file: JSONObject, seq: Long?, model: DuduViewM
         val loading = !unavailable && (waitsForSequence || actions.busy || (thumbnail == null && actions.error == null))
         Box(imageModifier.clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(enabled = !loading && !unavailable) { if (payload != null) expanded = true else read() }, contentAlignment = Alignment.Center) {
+            .clickable(enabled = withheld || !loading) {
+                if (payload != null) expanded = true
+                else if (withheld) model.toast("Relay 模式下无法传输图片", ToastKind.Error, millis = 5_000, showsClose = false)
+                else read()
+            }, contentAlignment = Alignment.Center) {
             thumbnail?.let { Image(it, stringResource(R.string.image),
                 if (imageStyle == AttachmentImageStyle.Inline) Modifier.fillMaxWidth().heightIn(max = 240.dp) else Modifier.matchParentSize(),
                 contentScale = if (imageStyle == AttachmentImageStyle.Inline) ContentScale.Fit else ContentScale.Crop) }

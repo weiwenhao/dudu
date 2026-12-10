@@ -15,7 +15,7 @@ import { createPairingStore } from '../host/pairing-devices.mjs';
 const API = '/api/v1';
 const HOST_ID = 'abcdefghijklmnop';
 
-async function setup(t: any) {
+async function setup(t: any, options = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'dudu-relay-mode-'));
   const pairingStore = await createPairingStore({ folder });
   const calls: any[] = [];
@@ -25,6 +25,7 @@ async function setup(t: any) {
     uploadFile: async () => ({}), openVideo: async () => { throw new Error('not reached'); },
     httpHandler: async (_request: any, response: any) => { response.writeHead(200); response.end('page'); return true; },
     relayInfo: () => ({ hostId: HOST_ID }),
+    ...options,
   });
   const relayPort = await server.startRelayListener();
   t.after(async () => { await server.close(); await pairingStore.close(); await rm(folder, { recursive: true, force: true }); });
@@ -32,12 +33,12 @@ async function setup(t: any) {
   return { server, calls, token, via: `http://127.0.0.1:${relayPort}`, direct: server.address };
 }
 
-const post = (base: string, path: string, token: string, body?: unknown, images = false) => fetch(`${base}${path}`, {
-  method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(images ? { 'x-dudu-relay-mode': 'images' } : {}) },
+const post = (base: string, path: string, token: string, body?: unknown, mode: boolean | 'full' = false) => fetch(`${base}${path}`, {
+  method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(mode ? { 'x-dudu-relay-mode': mode === true ? 'images' : mode } : {}) },
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
-const rpc = async (base: string, token: string, method: string, params = {}, images = false) =>
-  (await post(base, `${API}/request`, token, { id: randomUUID(), method, params }, images)).json();
+const rpc = async (base: string, token: string, method: string, params = {}, mode: boolean | 'full' = false) =>
+  (await post(base, `${API}/request`, token, { id: randomUUID(), method, params }, mode)).json();
 
 test('through Relay the phone is told it is in text mode, only if it said it understands Relay', async (t) => {
   const { token, via, direct } = await setup(t);
@@ -82,7 +83,7 @@ test('text mode serves the native API and refuses pictures, videos, files and DS
   assert.equal((await rpc(direct, token, 'session.attachment')).ok, true, 'and a request on the ordinary address is not');
 });
 
-test('an allowlisted Relay tunnel enables only native photos, and extensions are opt-in', async (t) => {
+test('a legacy image-mode Relay tunnel enables only native photos, and extensions are opt-in', async (t) => {
   const { token, via, direct } = await setup(t);
   const capabilities = ['relay', 'relay.images'];
   assert.equal((await (await post(via, `${API}/connect`, token, { capabilities: ['relay'] }, true)).json()).relayImages, undefined);
@@ -110,6 +111,55 @@ test('an allowlisted Relay tunnel enables only native photos, and extensions are
   assert.equal((await post(via, `${API}/file/upload`, token, {}, true)).status, 403);
   for (const method of ['session.send', 'assistant.forward', 'issue.create']) {
     assert.equal((await rpc(via, token, method, { attachments: [{ ...photo, dataBase64: 'YQ==' }] })).error.code, 'FORBIDDEN', method);
+  }
+});
+
+test('a full-mode tunnel grants both phones their ordinary attachment and page access', async (t) => {
+  const bytes = Buffer.from([0, 127, 255, 64]);
+  const { token, via, calls } = await setup(t, {
+    async uploadFile(_params, chunks) {
+      const received = [];
+      for await (const chunk of chunks) received.push(chunk);
+      assert.deepEqual(Buffer.concat(received), bytes);
+      return { bytes: bytes.length };
+    },
+    async prepareVideo() {
+      return {
+        source: {
+          bytes: bytes.length, mediaType: 'video/mp4',
+          async *read(start, end) { yield bytes.subarray(start, end + 1); },
+        },
+        assertCurrent() {},
+      };
+    },
+  });
+  for (const platform of ['ios', 'android']) {
+    const ready = await (await post(via, API + '/connect', token, { app: { platform }, capabilities: ['relay'] }, 'full')).json();
+    assert.equal(ready.relay.hostId, HOST_ID);
+    assert.equal(ready.textOnly, undefined);
+    for (const method of ['session.attachment', 'assistant.reply.image', 'session.file', 'file.upload', 'session.send', 'web.open']) {
+      assert.equal((await rpc(via, token, method, { attachments: [{ receiptId: 'file' }] }, 'full')).ok, true, method);
+      assert.deepEqual(calls.at(-1), { method, viaRelay: false });
+    }
+    const fileHeaders = { authorization: `Bearer ${token}`, 'x-dudu-request-id': randomUUID(), 'x-dudu-relay-mode': 'full' };
+    const upload = await fetch(via + API + '/file/upload?id=s&name=test.bin', {
+      method: 'POST', headers: { ...fileHeaders, 'content-type': 'application/octet-stream' }, body: bytes,
+    });
+    assert.equal((await upload.json()).result.bytes, bytes.length);
+    const stream = await fetch(via + API + '/file/video/stream', {
+      method: 'POST', headers: { ...fileHeaders, 'content-type': 'application/json' }, body: '{}',
+    });
+    const { result: { ticket } } = await stream.json();
+    const video = await fetch(via + API + '/file/video/stream/' + ticket, {
+      headers: { range: 'bytes=1-2', 'x-dudu-relay-mode': 'full' },
+    });
+    assert.equal(video.status, 206);
+    assert.deepEqual(Buffer.from(await video.arrayBuffer()), bytes.subarray(1, 3));
+    assert.equal((await post(via, '/web/open', token, {}, 'full')).status, 200);
+    assert.equal((await post(via, '/outside', token, {}, 'full')).status, 404);
+    assert.equal((await post(via, API + '/file/upload', 'invalid', {}, 'full')).status, 401);
+    assert.equal((await rpc(via, token, 'session.file')).error.code, 'FORBIDDEN');
+    assert.equal((await post(via, API + '/events', token, { cursor: 0, waitMs: 0 })).status, 409);
   }
 });
 

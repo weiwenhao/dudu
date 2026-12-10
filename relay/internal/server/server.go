@@ -87,7 +87,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 	edgeConfig := edge.Config{
 		Domain:         cfg.Domain,
 		Mode:           cfg.Mode,
-		ImageHosts:     cfg.ImageHosts,
+		FullHosts:     cfg.FullHosts,
 		TrustedProxies: cfg.TrustedProxies,
 		Limits:         cfg.Edge,
 	}

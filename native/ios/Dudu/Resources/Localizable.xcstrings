@@ -2001,6 +2001,74 @@
         }
       }
     },
+    "Relay 模式下无法传输图片": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay 模式下无法传输图片"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Images can’t be transferred over Relay."
+          }
+        }
+      }
+    },
+    "Relay 模式下无法传输视频": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay 模式下无法传输视频"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Videos can’t be transferred over Relay."
+          }
+        }
+      }
+    },
+    "Relay 连接无法传输图片、视频等文件": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay 连接无法传输图片、视频等文件"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay can’t transfer images, videos, or other files."
+          }
+        }
+      }
+    },
+    "Relay 连接无法传输视频和文件": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay 连接无法传输视频和文件"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay can’t transfer videos or files."
+          }
+        }
+      }
+    },
     "内网地址": {
       "extractionState": "manual",
       "localizations": {

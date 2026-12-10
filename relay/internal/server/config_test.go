@@ -6,7 +6,7 @@ import (
 	"github.com/weiwenhao/dudu/relay/internal/edge"
 )
 
-func TestImageHostConfiguration(t *testing.T) {
+func TestAllowlistedHostConfiguration(t *testing.T) {
 	const domain = "relay.example.test"
 	read := func(value string) (Config, error) {
 		return ConfigFromEnv(func(key string) (string, bool) {
@@ -21,15 +21,15 @@ func TestImageHostConfiguration(t *testing.T) {
 		})
 	}
 	const host = "aaaaaaaaaaaaaaaa"
-	cfg, err := read("AAAAAAAAAAAAAAAA.RELAY.EXAMPLE.TEST., bbbbbbbbbbbbbbbb." + domain)
-	policy := edge.Config{Mode: cfg.Mode, ImageHosts: cfg.ImageHosts}
-	if err != nil || len(cfg.ImageHosts) != 2 || policy.ModeForHost(host) != edge.ModeImages || policy.ModeForHost("cccccccccccccccc") != edge.ModeText {
+	cfg, err := read("AAAAAAAAAAAAAAAA.RELAY.EXAMPLE.TEST., bbbbbbbbbbbbbbbb")
+	policy := edge.Config{Mode: cfg.Mode, FullHosts: cfg.FullHosts}
+	if err != nil || len(cfg.FullHosts) != 2 || policy.ModeForHost(host) != edge.ModeFull || policy.ModeForHost("cccccccccccccccc") != edge.ModeText {
 		t.Fatalf("unexpected policy: %+v, %v", policy, err)
 	}
 	for _, invalid := range []string{
 		domain, "*." + domain, "https://" + host + "." + domain,
 		host + "." + domain + ":443", host + "." + domain + ".other",
-		host + ".nested." + domain, host, host + "." + domain + ",",
+		host + ".nested." + domain, "short", host + "." + domain + ",",
 	} {
 		if _, err := read(invalid); err == nil {
 			t.Errorf("accepted %q as an exact computer hostname", invalid)

@@ -49,6 +49,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.dudu.android.DuduViewModel
+import app.dudu.android.data.ToastKind
 import app.dudu.android.data.ApiFailure
 import app.dudu.android.data.retryConnectionRead
 import app.dudu.android.data.DuduLog
@@ -121,7 +122,7 @@ internal fun ConversationVideoThumbnail(attachment: JSONObject, computer: String
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val phase by lifecycle.currentStateFlow.collectAsState()
-    // Text mode (Relay): the cover is not asked of the computer, and a video the phone holds no copy of is a grey tile with the video glyph, which cannot be tapped.
+    // Text mode (Relay): the cover is not asked of the computer, and a video the phone holds no copy of is a grey tile with the video glyph, which explains the restriction when tapped.
     val textOnly = LocalTextOnly.current
     val isCurrent = {
         val state = model.state.value
@@ -149,10 +150,13 @@ internal fun ConversationVideoThumbnail(attachment: JSONObject, computer: String
         Box {
             Box(Modifier.conversationMediaThumbnailSize().clip(ConversationMediaThumbnailShape)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                .clickable(enabled = loaded && (video != null || connected && params != null),
-                    onClickLabel = attachment.optString("name")) { previewing = true }
+                .clickable(enabled = textOnly || loaded && (video != null || connected && params != null),
+                    onClickLabel = attachment.optString("name")) {
+                    if (textOnly && video == null) model.toast("Relay 模式下无法传输视频", ToastKind.Error, millis = 5_000, showsClose = false)
+                    else previewing = true
+                }
                 .testTag("chat-video"), contentAlignment = Alignment.Center) {
-                if (textOnly && !loaded) Glyph(DuduGlyphs.video, attachment.optString("name"), 24, chatTertiary())
+                if (textOnly && video == null) Glyph(DuduGlyphs.video, attachment.optString("name"), 24, chatTertiary())
                 else if (loaded) VideoThumbnail(poster, Modifier.matchParentSize())
                 else DeliveryLoadingMark(modifier = Modifier.size(20.dp))
             }

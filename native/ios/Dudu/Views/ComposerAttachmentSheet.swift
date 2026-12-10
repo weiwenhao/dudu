@@ -39,11 +39,11 @@ struct ComposerAttachmentSheet: View {
 
         /// Content height of the root page; the sheet adds the bottom safe area itself. `primaryRows` is the card between the
         /// tiles and the commands (goal and plan); a page without one goes from the tiles straight to the commands.
-        static func height(commandRows: Int, primaryRows: Int = 2) -> CGFloat {
+        static func height(commandRows: Int, primaryRows: Int = 2, relayHint: Bool = false) -> CGFloat {
             let primary = primaryRows > 0 ? tileGap + CGFloat(primaryRows) * rowHeight : 0
             let content = titleBlock + tileSize + primary + sectionGap
                 + sectionHeader + CGFloat(commandRows) * rowHeight + bottomInset
-            return min(content, maximumHeight)
+            return min(content + (relayHint ? 28 : 0), maximumHeight)
         }
     }
 
@@ -210,6 +210,12 @@ struct ComposerAttachmentSheet: View {
         case .root:
             VStack(alignment: .leading, spacing: 0) {
                 tileRow
+                if store.isTextOnly {
+                    Text(store.allowsImages ? L10n.text("Relay 连接无法传输视频和文件") : L10n.text("Relay 连接无法传输图片、视频等文件"))
+                        .font(.system(size: 13))
+                        .foregroundStyle(DuduStyle.chatError)
+                        .padding(.top, 8)
+                }
                 // 嘟嘟's own conversation has no goal or plan, so its sheet goes from the tiles straight to the commands.
                 if !store.isAssistantConversation {
                     goalAndPlanCard.padding(.top, Layout.tileGap)

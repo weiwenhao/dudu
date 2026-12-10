@@ -1462,7 +1462,7 @@ struct ChatView: View {
                     commandRows: rows,
                     primaryRows: ComposerAttachmentSheet.primaryRowCount(
                         isAssistant: store.isAssistantConversation, supportsPlanMode: store.supportsPlanMode
-                    )
+                    ), relayHint: store.isTextOnly
                 )
         )])
         .presentationDragIndicator(.hidden)

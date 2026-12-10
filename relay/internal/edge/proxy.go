@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -300,7 +301,7 @@ func (h *Handler) serveComputer(w http.ResponseWriter, r *http.Request, hostID s
 		}
 	}
 
-	// 3. Both restricted modes block file endpoints and DSH pages. Images use native RPCs.
+	// 3. Text-only tunnels exclude file endpoints and DSH pages.
 	mode := h.cfg.ModeForHost(hostID)
 	if mode != ModeFull && (rt.class == classOpen || rt.class == classUI || rt.file) {
 		h.stats.textOnly.Add(1)
@@ -319,6 +320,8 @@ func (h *Handler) serveComputer(w http.ResponseWriter, r *http.Request, hostID s
 	// 5. Quota and concurrency.
 	hs := h.hosts.get(hostID, started)
 	meter := h.deps.Usage.Meter(hostID)
+	_, allowlisted := h.cfg.FullHosts[hostID]
+	meter.unlimited = allowlisted
 	if meter.Exhausted() {
 		h.stats.quota.Add(1)
 		writeError(rw, r, http.StatusTooManyRequests, CodeQuota, "The monthly traffic quota is used up.", 3600)
@@ -336,6 +339,8 @@ func (h *Handler) serveComputer(w http.ResponseWriter, r *http.Request, hostID s
 	switch {
 	case rt.class == classProbe:
 		bodyMax = l.ProbeBody
+	case allowlisted:
+		bodyMax = math.MaxInt64
 	case rt.rpc && mode == ModeText:
 		bodyMax, capResponse = l.TextRequest, true
 	}
@@ -351,7 +356,7 @@ func (h *Handler) serveComputer(w http.ResponseWriter, r *http.Request, hostID s
 	f.idleFor = l.IdleTimeout
 	f.meter = meter
 	f.idle = newIdleTimer(l.IdleTimeout, cancel)
-	if mode != ModeImages {
+	if !allowlisted {
 		f.up = []*rate.Limiter{h.global.up, hs.pair.up}
 		f.down = []*rate.Limiter{h.global.down, hs.pair.down}
 		if havePhone { // a request without a Bearer token (a page, a video ticket) counts against the computer only

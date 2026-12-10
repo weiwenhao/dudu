@@ -106,9 +106,10 @@ func (u *Usage) QuotaOf(host string) int64 {
 
 // Meter is the counting handle of one request.
 type Meter struct {
-	usage   *Usage
-	host    string
-	hostMax int64
+	unlimited bool
+	usage     *Usage
+	host      string
+	hostMax   int64
 }
 
 // Meter keeps the computer's identity across the whole request, including a change of month.
@@ -138,14 +139,14 @@ func (m *Meter) count(n int64) (host, total int64, err error) {
 // Exhausted reports whether the computer, or the service, has used up the month.
 func (m *Meter) Exhausted() bool {
 	host, total, err := m.count(0)
-	return err != nil || host >= m.hostMax || total >= m.usage.globalMax
+	return err != nil || (!m.unlimited && (host >= m.hostMax || total >= m.usage.globalMax))
 }
 
 // Add counts n bytes and reports false once a quota is gone: the request is then cut, so a
 // transfer that began inside the quota cannot run on past it.
 func (m *Meter) Add(n int) bool {
 	host, total, err := m.count(int64(n))
-	return err == nil && host <= m.hostMax && total <= m.usage.globalMax
+	return err == nil && (m.unlimited || (host <= m.hostMax && total <= m.usage.globalMax))
 }
 
 // Flush writes what has been counted since the last flush. A failed write is not lost: the bytes

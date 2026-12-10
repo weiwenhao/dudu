@@ -38,8 +38,7 @@ const IDLE_TIMEOUT_MS = 2 * 60_000;
 const LIVE_WINDOW_MS = 45_000;
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NONCE = /^[A-Za-z0-9_-]{16,128}$/;
-// Relay's loopback listener always excludes files, video and DSH pages. Only the authenticated
-// tunnel's image mode can enable the existing native image readers and inline photo uploads.
+// Restricted tunnels exclude files, video and DSH pages. Older relays can grant image access separately.
 const RELAY_MAX_REQUEST_BYTES = 1024 * 1024;
 const RELAY_BLOCKED_METHODS = new Set(['session.file', 'file.upload', ...NATIVE_PAGE_METHODS]);
 const RELAY_IMAGE_METHODS = new Set(['session.attachment', 'assistant.reply.image']);
@@ -451,13 +450,16 @@ export async function createNativeServer({
     let url;
     try { url = new URL(request.url ?? '/', 'http://dudu.local'); }
     catch { throw new HTTPError(400, 'BAD_REQUEST'); }
-    // Through Relay only the phone's native API is served: not DSH's pages (`/web/open`, `/ui/`), not a path this plugin does not have.
-    if (relay && !url.pathname.startsWith(`${API}/`)) throw new HTTPError(404, 'NOT_FOUND');
-    const relayImages = relay && request.headers['x-dudu-relay-mode'] === 'images';
+    const mode = relay ? request.headers['x-dudu-relay-mode'] : undefined;
+    const relayMode = relay ? (mode === 'full' || mode === 'images' ? mode : 'text') : undefined;
+    const restricted = relay && relayMode !== 'full';
+    const relayPage = relayMode === 'full' && (url.pathname === '/web/open' || url.pathname.startsWith('/ui/'));
+    if (relay && !relayPage && !url.pathname.startsWith(`${API}/`)) throw new HTTPError(404, 'NOT_FOUND');
+    const relayImages = relayMode === 'images';
 
     const streamPrefix = `${ROUTES.videoStream}/`;
     if (url.pathname.startsWith(streamPrefix)) {
-      if (relay) throw new HTTPError(403, 'FORBIDDEN');
+      if (restricted) throw new HTTPError(403, 'FORBIDDEN');
       const ticket = url.pathname.slice(streamPrefix.length);
       if (!VIDEO_TICKET.test(ticket) || url.search) throw new HTTPError(404, 'NOT_FOUND');
       if (!['GET', 'HEAD'].includes(request.method)) throw new HTTPError(405, 'METHOD_NOT_ALLOWED');
@@ -500,6 +502,7 @@ export async function createNativeServer({
       const connection = makeConnection(deviceId, clientName);
       connection.client = cleanClient(declared, clientName === 'Android' ? 'android' : 'ios');
       connection.viaRelay = relay;
+      connection.relayMode = relayMode;
       pairingStore.recordClient?.(deviceId, connection.client);
       connections.set(deviceId, connection);
       const readyComputer = typeof computer === 'function' ? computer() : computer;
@@ -509,7 +512,7 @@ export async function createNativeServer({
       reply(response, 200, {
         type: 'ready', protocol: 1, computer: readyComputer, deviceId,
         capabilities: ['session.watch', 'attachment.image', ...capabilities],
-        ...(relay && knowsRelay ? { textOnly: true } : {}),
+        ...(restricted && knowsRelay ? { textOnly: true } : {}),
         ...(relayImages && knowsRelay && understands(connection.client, 'relay.images') ? { relayImages: true } : {}),
         ...(relayRoute?.hostId ? { relay: relayRoute } : {}),
         ...(knowsRelay && relayRoute !== undefined ? { relayEnabled: Boolean(relayRoute?.hostId) } : {}),
@@ -528,6 +531,8 @@ export async function createNativeServer({
       const deviceId = await authenticate(request);
       const connection = connections.get(deviceId);
       if (!connection || connection.closed) throw new HTTPError(409, 'DISCONNECTED');
+      // A reconfigured tunnel can reconnect between polls. Refresh the phone's ready flags.
+      if (relay && connection.viaRelay && connection.relayMode !== relayMode) throw new HTTPError(409, 'DISCONNECTED');
       touchConnection(connection);
       const body = await readJson(request, MAX_PREAUTH_BYTES);
       if (!isRecord(body) || !Number.isSafeInteger(body.cursor) || body.cursor < 0
@@ -543,7 +548,7 @@ export async function createNativeServer({
     }
 
     if ([ROUTES.upload, ROUTES.video, ROUTES.videoCover, ROUTES.videoStream].includes(url.pathname)) {
-      if (relay) throw new HTTPError(403, 'FORBIDDEN');
+      if (restricted) throw new HTTPError(403, 'FORBIDDEN');
       const deviceId = await authenticate(request);
       const connection = connections.get(deviceId);
       if (!connection || connection.closed) throw new HTTPError(409, 'DISCONNECTED');
@@ -648,8 +653,8 @@ export async function createNativeServer({
       const connection = connections.get(deviceId);
       if (!connection || connection.closed) throw new HTTPError(409, 'DISCONNECTED');
       touchConnection(connection);
-      const viaRelay = relay || connection.viaRelay === true;
-      const body = await readJson(request, viaRelay && !relayImages ? Math.min(maxRequestBytes, RELAY_MAX_REQUEST_BYTES) : maxRequestBytes);
+      const restrictedRPC = restricted || (connection.viaRelay && connection.relayMode !== 'full');
+      const body = await readJson(request, restrictedRPC && !relayImages ? Math.min(maxRequestBytes, RELAY_MAX_REQUEST_BYTES) : maxRequestBytes);
       if (!isRecord(body) || typeof body.id !== 'string' || !REQUEST_ID.test(body.id)
         || typeof body.method !== 'string' || !isRecord(body.params)) {
         throw new HTTPError(400, 'BAD_REQUEST');
@@ -668,7 +673,7 @@ export async function createNativeServer({
         });
         return;
       }
-      if (viaRelay && refusesRelayRPC(body.method, body.params, relayImages)) {
+      if (restrictedRPC && refusesRelayRPC(body.method, body.params, relayImages)) {
         reply(response, 200, {
           id: body.id, ok: false,
           error: { code: 'FORBIDDEN', message: SAFE_ERRORS.FORBIDDEN },
@@ -681,7 +686,7 @@ export async function createNativeServer({
       connection.inFlight.add(body.id);
       try {
         const watchGeneration = body.method === 'session.watch' ? connection.beginWatch() : undefined;
-        const result = await dispatch(body.method, body.params, connection, { watchGeneration, ...(viaRelay ? { viaRelay: true } : {}) });
+        const result = await dispatch(body.method, body.params, connection, { watchGeneration, ...(restrictedRPC ? { viaRelay: true } : {}) });
         if (!response.destroyed) reply(response, 200, { id: body.id, ok: true, result: result ?? {} });
       } catch (error) {
         if (!response.destroyed) reply(response, 200, { id: body.id, ok: false, error: errorValue(error) });
@@ -691,7 +696,7 @@ export async function createNativeServer({
       return;
     }
 
-    if (!relay && typeof httpHandler === 'function'
+    if ((!relay || relayPage) && typeof httpHandler === 'function'
       && await httpHandler(request, response)) return;
     if (response.writableEnded || response.destroyed) return;
     throw new HTTPError(404, 'NOT_FOUND');

@@ -71,6 +71,10 @@ fun ComposerMenu(session: Session, state: UiState, model: DuduViewModel, dismiss
                     }
                 }
             }
+            if (state.textOnly) {
+                Text(if (state.allowsImages) w("Relay 连接无法传输视频和文件") else w("Relay 连接无法传输图片、视频等文件"),
+                    Modifier.padding(top = 8.dp), fontSize = 13.sp, color = chatError())
+            }
             if (!state.isAssistant) {
                 Spacer(Modifier.height(30.5.dp))
                 InsetCard(radius = 27) {
