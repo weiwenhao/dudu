@@ -224,7 +224,7 @@ private struct DeliveredFilesBrowser: View {
             }
             .listStyle(.plain)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L10n.text("搜索文件"))
-            .searchPresentationToolbarBehavior(.avoidHidingContent)
+            .modifier(AvoidHidingSearchContent())
             .navigationTitle(L10n.plural("全部 \(files.count) 个文件"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { FileBrowserClose() }
@@ -294,7 +294,7 @@ private struct ChangedFilesBrowser: View {
             }
             .listStyle(.plain)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L10n.text("搜索文件"))
-            .searchPresentationToolbarBehavior(.avoidHidingContent)
+            .modifier(AvoidHidingSearchContent())
             .overlay {
                 if changes == nil && failure == nil { DuduLoadingRing() }
             }

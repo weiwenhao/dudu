@@ -39,6 +39,7 @@
     }
   },
   "dependencies": {
+    "@seankit/ffmpeg": "9.0.2",
     "qrcode-terminal": "0.12.0"
   }
 }

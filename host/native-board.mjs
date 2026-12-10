@@ -25,7 +25,7 @@ const FORWARD_NOTE = 'inbox.forward-note';
 //   issue.get     { id }                                     -> { issue }                          one issue, with its description
 //   issue.delete  { id, token? }                             -> { preview, token, issue } or { forgotten, id }; the desktop's preview and deletion
 //   issue.update  { id, patch: { status?, priority?, dueAt?, labels?, project? } } -> { issue }
-//   issue.assign  { id, agent, project: { name, path } }       -> { issue }; the same locked assignment as Desktop
+//   issue.assign  { id, agent, project: { name, path }, selection? } -> { issue }; with selection, the model and reasoning level too
 //   issue.open    { id }                                     -> { sessionId | null }               the session of the issue, put back in DSH's sidebar if it was folded away
 //   issue.pick    { withSession? }                           -> { items: [row] }                   the open issues, the one touched last first (what a record is shared to)
 //   issue.options {}                                        -> { statuses, labels, projects, attachments? }   the desktop's creation choices, including its configured default status; `attachments: true`
@@ -264,9 +264,13 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
 
   async function assign(params) {
     if (!positive(params.id) || ![...HARNESS_IDS, 'deepseek'].includes(params.agent)
-      || !isRecord(params.project) || !shortText(params.project.name, 200) || !shortText(params.project.path, 1000)) fail('BAD_REQUEST');
+      || !isRecord(params.project) || !shortText(params.project.name, 200) || !shortText(params.project.path, 1000)
+      || params.selection !== undefined && !validIssueSelection(params.selection, params.agent)) fail('BAD_REQUEST');
+    // A selection (newer apps) picks the model and reasoning level too: another agent hands the running session over, the same agent
+    // changes the model of its session.
     const result = await askIssues('assign', {
       id: params.id, agent: params.agent, project: { name: params.project.name.trim(), path: params.project.path.trim() },
+      ...(params.selection ? { selection: params.selection } : {}),
     });
     return ['success', 'no_op'].includes(result?.outcome) && result.issue
       ? { outcome: 'success', issue: detail(result.issue) } : problem(result);

@@ -2,6 +2,7 @@ package app.dudu.android
 
 import app.dudu.android.data.*
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -108,5 +109,22 @@ class TranscriptTest {
         val notices = turnNotices(json("notices" to JSONArray(listOf(json("id" to "r1", "kind" to "retry", "retryId" to "x"),
             json("id" to "e", "kind" to "error"), json("id" to "r2", "kind" to "retry", "retryId" to "x")))))
         assertEquals(listOf("e", "r2"), notices.map { it.getString("id") })
+    }
+
+    /** `conversation.handoff`: the switch is read from an owner's message only, and anything but two named agents is none: an older computer or cache sends no field, a malformed one draws no line. */
+    @Test fun handoffIsReadFromAnOwnersMessageAndAMalformedOneDrawsNoLine() {
+        fun side(agent: Any?, name: Any?) = json("agent" to agent, "name" to name)
+        fun row(role: String, handoff: Any?) = TranscriptRow.Entry(Message("m", role, "hi", false,
+            raw = json("type" to role).apply { if (handoff != null) put("handoff", handoff) }))
+        val sent = json("from" to side("codex", "ChatGPT"), "to" to side("claude", "Claude"))
+        assertEquals(Handoff(HandoffSide("codex", "ChatGPT"), HandoffSide("claude", "Claude")), row("user", sent).handoff)
+        assertNull(row("user", null).handoff)
+        assertNull(row("assistant", sent).handoff)
+        listOf<Any>("claude", JSONArray(), json("from" to side("codex", "ChatGPT")),
+            json("from" to side("codex", "ChatGPT"), "to" to "Claude"),
+            json("from" to side("codex", ""), "to" to side("claude", "Claude")),
+            json("from" to side("codex", "ChatGPT"), "to" to side("claude", JSONObject.NULL)),
+            json("from" to side(7, "ChatGPT"), "to" to side("claude", "Claude")),
+        ).forEach { assertNull(row("user", it).handoff) }
     }
 }

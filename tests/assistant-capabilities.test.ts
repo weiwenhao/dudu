@@ -60,7 +60,7 @@ test('all product command contracts are discoverable with schemas, including set
     }
   }
   for (const operation of ['home/pin', 'home/read', 'search/query', 'inbox/read', 'projects/create', 'providers/save', 'sessions/model', 'sessions/queue',
-    'sessions/team', 'sessions/jobs', 'sessions/job-stop', 'sessions/restart', 'sessions/catalog', 'sessions/answer', 'sessions/fork',
+    'sessions/team', 'sessions/jobs', 'sessions/job-stop', 'sessions/restart', 'sessions/codex-speed', 'sessions/catalog', 'sessions/answer', 'sessions/plan-review', 'sessions/fork',
     'assistant/conversation-settings', 'issues/attachment-upload', 'issues/models', 'phone/revoke', 'phone/relay']) assert.ok(operations.has(operation), operation);
   for (const operation of ['issues/add', 'issues/assign']) {
     const contract = await call('dudu_capabilities', { operation });
@@ -275,4 +275,54 @@ test('explicit Dudu session operations list and answer a blocking harness questi
     assert.equal((await session.execute('answer', { session: 'dsh:work', callId: 'live', answers })).outcome, 'success');
     assert.deepEqual(await pending, { answers });
   } finally { lifetime.abort(); questions.close(); }
+});
+
+test('Dudu can dismiss the exact live plan with the shared review operation', async (t) => {
+  const { assignment, execute } = world(t);
+  let invoke;
+  const questions = createNativeQuestions({ events: { on(_name, listener) { invoke = listener; return () => {}; } } });
+  const lifetime = new AbortController();
+  t.after(() => { lifetime.abort(); questions.close(); });
+  assignment.sessionOperations = createAssistantSessionOperations({
+    rpc: { async call(_path, endpoint) { assert.equal(endpoint, 'session/projections'); return { values: {} }; } },
+    questionBridge: questions,
+  });
+  const pending = invoke({
+    agent: { session: { id: 'work' } }, signal: lifetime.signal,
+    questions: [{ id: 'plan-review', question: 'Proceed?', detail: '# Plan', options: [{ label: 'Approve' }],
+      intent: { kind: 'plan-review', approve: 'Approve' } }],
+  }, () => new Promise(() => {}));
+  pending.catch(() => {});
+
+  const { questions: [plan] } = await execute('sessions/questions', { session: 'dsh:work' });
+  const decision = { callId: plan.callId, decision: 'deny' };
+  assert.equal((await execute('sessions/plan-review', { session: 'dsh:other', ...decision })).code, 'STALE_APPROVAL');
+  assert.equal((await execute('sessions/plan-review', { session: 'dsh:work', ...decision })).outcome, 'success');
+  await assert.rejects(pending, { name: 'UserQuestionError', code: 'ASK_CANCELLED' });
+});
+
+test('Codex speed uses the named session and exact model catalog, and replays its choice', async t => {
+  const { sessionSpeed, codexSpeedProjection, codexServiceTier } = await import('../host/providers/codex-speed.mjs');
+  let state = null;
+  let writes = 0;
+  const agent = { id: 'one', session: { header: {}, append(type: string, data: unknown) {
+    writes++;
+    state = codexSpeedProjection.apply(state, { type, data });
+  } } };
+  const ctx = { agent, selection: { provider: 'codex', model: 'one-model' }, tiers: ['priority'],
+    appendRecord: (session, type, data) => session.append(type, data) };
+  const { execute } = world(t, { assignment: { codexSpeed: (args: any) => sessionSpeed(args, { ...ctx, state }) } });
+  const action = (args = {}) => execute('sessions/codex-speed', { session: 'dsh:one', model: 'one-model', ...args });
+  assert.deepEqual(await action(), { outcome: 'success', tiers: ['priority'], tier: 'standard' });
+  assert.equal((await action({ tier: 'ultrafast' })).outcome, 'needs_clarification');
+  assert.equal((await action({ model: 'two-model', tier: 'priority' })).outcome, 'needs_clarification');
+  assert.equal((await action({ session: 'dsh:two', tier: 'priority' })).outcome, 'needs_clarification');
+  assert.equal(writes, 0);
+  assert.equal((await action({ tier: 'priority' })).tier, 'priority');
+  assert.equal(codexServiceTier(null, 'one-model'), undefined);
+  assert.equal(codexServiceTier(state, 'one-model'), 'priority');
+  assert.equal(codexServiceTier(state, 'two-model'), 'default');
+  assert.equal((await action({ tier: 'standard' })).tier, 'standard');
+  assert.equal(codexServiceTier(state, 'one-model'), 'default');
+  assert.equal(writes, 2);
 });

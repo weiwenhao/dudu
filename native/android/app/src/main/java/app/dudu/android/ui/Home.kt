@@ -218,11 +218,9 @@ private fun BoardPage(state: UiState, model: DuduViewModel, openDrawer: () -> Un
                                 DropdownMenuItem(text = { Text(w("事项")) }, leadingIcon = { Glyph(DuduGlyphs.plus, size = 18) },
                                     enabled = state.connected && !state.busy, modifier = Modifier.testTag("new-issue"),
                                     onClick = { menu = false; model.newIssue() })
-                                HorizontalDivider()
                                 DropdownMenuItem(text = { Text(stringResource(R.string.quota)) }, leadingIcon = { Glyph(DuduGlyphs.quota, size = 18) },
                                     enabled = state.connected && !state.busy, modifier = Modifier.testTag("quota"),
                                     onClick = { menu = false; model.show(Panel.Quota) })
-                                HorizontalDivider()
                                 DropdownMenuItem(text = { Text(w("属性")) }, leadingIcon = { Glyph(DuduGlyphs.properties, size = 18) },
                                     modifier = Modifier.testTag("board-properties"),
                                     onClick = { menu = false; showingProperties = true })

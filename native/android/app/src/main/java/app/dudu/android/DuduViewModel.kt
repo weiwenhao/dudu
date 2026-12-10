@@ -1163,16 +1163,37 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         if (current != generation) throw CancellationException("Computer switched")
         return result
     }
-    /** A video of the conversation into `file` (the in-app player's copy, `VideoPreviewStorage`); the computer must be the same when it is in. */
-    suspend fun downloadVideo(params: JSONObject, file: java.io.File): String {
-        val client = api ?: throw ApiFailure("CONNECTION_FAILED")
+    private suspend fun <T> readVideo(params: JSONObject, operation: suspend (DuduApi) -> T): T {
+        val client = api ?: throw ApiFailure("DISCONNECTED")
         val current = generation
+        val id = params.optString("id")
+        val selectedWatch = watchId
+        val session = state.value.session
+        if (id != session?.id) throw CancellationException("Conversation switched")
+        if (session.cached || !state.value.connected) throw ApiFailure("DISCONNECTED")
+        val result = operation(client)
+        if (current != generation || watchId != selectedWatch || id != state.value.session?.id) {
+            throw CancellationException("Conversation switched")
+        }
+        return result
+    }
+
+    suspend fun videoCover(params: JSONObject): JSONObject? {
+        val key = "video-cover:$params"
+        attachmentCache[key]?.let { return it }
+        val result = readVideo(params) { it.videoCover(params) } ?: return null
+        rememberAttachment(key, result)
+        return result
+    }
+
+    suspend fun openVideo(params: JSONObject) = readVideo(params) { it.videoStream(params) }
+
+    /** Pull the original only for an explicit download/share or an older computer's player. */
+    suspend fun downloadVideo(params: JSONObject, file: java.io.File): String {
         try {
-            val type = client.video(params) { java.io.FileOutputStream(file) }
-            if (current != generation) throw CancellationException("Computer switched")
-            return type
+            return readVideo(params) { it.video(params) { java.io.FileOutputStream(file) } }
         } catch (e: Exception) {
-            withContext(Dispatchers.IO) { file.delete() }
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { file.delete() }
             throw e
         }
     }
@@ -1340,10 +1361,13 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         beginIssueDraft(IssueDraft(parent = issue.id, project = issue.project))
     }
 
-    fun assign(issue: Issue, project: Project, agent: String) {
-        if (issue.agent != null || project.path.isNullOrBlank()) return
+    /** With a selection the model and reasoning level go too: another agent takes the running session over, the same agent changes its model. */
+    fun assign(issue: Issue, project: Project, agent: String, selection: IssueModelSelection? = null) {
+        if (project.path.isNullOrBlank()) return
         operation(onFailure = { mutable.update { it.copy(problem = "conflict") } }) { client ->
-            client.request("issue.assign", json("id" to issue.id, "project" to project.json(), "agent" to agent))
+            client.request("issue.assign", json("id" to issue.id, "project" to project.json(), "agent" to agent).apply {
+                selection?.let { put("selection", it.json()) }
+            })
             mutable.update { it.copy(panel = null) }
             refresh()
             refreshSearch()

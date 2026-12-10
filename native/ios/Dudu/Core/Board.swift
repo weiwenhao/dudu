@@ -693,11 +693,14 @@ final class BoardModel: ObservableObject {
         await change("issue.update", issue: issue, params: ["patch": .object(patch)], using: store)
     }
 
-    func assign(_ issue: BoardIssue, agent: SessionAgent, project: IssueProject, using store: DuduStore) async -> BoardIssue? {
+    /// With a selection, the model and reasoning level too: another agent takes over the running session, the same agent changes its model.
+    func assign(_ issue: BoardIssue, agent: SessionAgent, project: IssueProject, selection: IssueModelSelection? = nil, using store: DuduStore) async -> BoardIssue? {
         guard let path = project.path, !path.isEmpty else { return nil }
-        return await change("issue.assign", issue: issue, params: [
+        var params: [String: JSONValue] = [
             "agent": .string(agent.rawValue), "project": .object(["name": .string(project.name), "path": .string(path)]),
-        ], using: store)
+        ]
+        if let selection { params["selection"] = selection.parameters }
+        return await change("issue.assign", issue: issue, params: params, using: store)
     }
 
     private func change(_ method: String, issue: BoardIssue, params: [String: JSONValue], using store: DuduStore) async -> BoardIssue? {

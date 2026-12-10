@@ -26,6 +26,16 @@ struct TranscriptCompaction: Codable, Equatable, Sendable {
     var summary: String?
 }
 
+/// An agent switch the message carried (`conversation.handoff`): the two agents, as the plugin names them (their ids are the logos' keys).
+struct TranscriptHandoff: Codable, Equatable, Sendable {
+    struct Side: Codable, Equatable, Sendable {
+        var agent: String
+        var name: String
+    }
+    var from: Side
+    var to: Side
+}
+
 struct TranscriptEntry: Codable, Identifiable, Equatable, Sendable {
     var type: String
     var id: String
@@ -47,6 +57,9 @@ struct TranscriptEntry: Codable, Identifiable, Equatable, Sendable {
     var items: Int?
     var tokens: Int?
     var requestId: String? = nil
+    var videoMarkdown: String? = nil
+    /// On a user message: the agent switch it carried, drawn above it.
+    var handoff: TranscriptHandoff? = nil
     /// The rows of a card of 嘟嘟's chat, on the entry of the command that made it (`QuickCard`).
     var card: QuickCardSlot? = nil
     /// A line of the group chat (the owner's @ message to an issue, its answer, the result of a scheduled task), on the entry of the command that made it (`GroupLine`).
@@ -347,6 +360,7 @@ struct TurnRow: Identifiable, Equatable, Sendable {
     var live: LiveStatus?
     var answerSeq: Double? = nil
     var messageSequences: [String: Double] = [:]
+    var videoMarkdown: [String: String] = [:]
     var files: [DeliveredFile] = []
     var changesSeq: Double? = nil
     var changesSummary: ConversationChangeSummary? = nil
@@ -387,6 +401,8 @@ struct UserRow: Identifiable, Equatable, Sendable {
     var seq: Double? = nil
     var isPending = false
     var requestId: String? = nil
+    /// The agent switch this message carried: a strip above it (`HandoffStrip`).
+    var handoff: TranscriptHandoff? = nil
 
     var presentationID: String { requestId.map { "submission:\($0)" } ?? id }
 }
@@ -476,7 +492,8 @@ enum TranscriptBuilder {
             case "user":
                 rows.append(.user(UserRow(
                     id: entry.id, text: entry.text ?? "",
-                    attachments: entry.attachments ?? [], time: entry.time, seq: entry.seq, requestId: entry.requestId
+                    attachments: entry.attachments ?? [], time: entry.time, seq: entry.seq, requestId: entry.requestId,
+                    handoff: entry.handoff
                 )))
             case "assistant", "turn-marker":
                 let turn = entry.turn ?? -1
@@ -549,6 +566,8 @@ enum TranscriptBuilder {
             row.performanceSeq = row.isLastFragment ? info?.lastSeq : nil
             row.messageSequences = Dictionary(steps.compactMap { entry in entry.seq.map { (entry.id, $0) } },
                                               uniquingKeysWith: { _, latest in latest })
+            row.videoMarkdown = Dictionary(steps.compactMap { entry in entry.videoMarkdown.map { (entry.id, $0) } },
+                                          uniquingKeysWith: { _, latest in latest })
             let usage = steps.compactMap(\.usage).reduce(0, +)
             row.usage = usage > 0 ? usage : nil
             if isRunningTurn {

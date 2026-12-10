@@ -511,3 +511,16 @@ final class CommandTextTests: XCTestCase {
         XCTAssertEqual(text(.plan, "Please retry later.", error: true), "Please retry later.")
     }
 }
+
+final class TranscriptHandoffTests: XCTestCase {
+    /// An agent switch rides on the message that carried it (`conversation.handoff`); a transcript from before has none.
+    func testAUserMessageKeepsTheAgentSwitchItCarried() throws {
+        let carried = #"{"type":"user","id":"u1","seq":1,"time":1000,"text":"更新到我的 iphone 上","requestId":"r1","handoff":{"from":{"agent":"codex","name":"ChatGPT"},"to":{"agent":"claude","name":"Claude"}}}"#
+        let plain = #"{"type":"user","id":"u2","seq":2,"time":2000,"text":"好的"}"#
+        let entries = try [carried, plain].map { try JSONDecoder().decode(TranscriptEntry.self, from: Data($0.utf8)) }
+        let rows = TranscriptBuilder.rows(from: Transcript(entries: entries, turns: [], live: nil), isRunning: false)
+        let users = rows.compactMap { if case let .user(user) = $0 { return user } else { return nil } }
+        XCTAssertEqual(users.map { $0.handoff?.from.agent }, ["codex", nil])
+        XCTAssertEqual(users.first?.handoff?.to.name, "Claude")
+    }
+}

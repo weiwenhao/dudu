@@ -272,8 +272,8 @@ struct AssistantTodoSheet: View {
                         Color.clear
                             .frame(height: 1)
                             .id(cursor)
-                            .onScrollVisibilityChange(threshold: 0.1) { visible in
-                                if visible { Task { await model.refresh(state, using: store, more: true) } }
+                            .onChatSentinelVisible {
+                                Task { await model.refresh(state, using: store, more: true) }
                             }
                     }
                 }

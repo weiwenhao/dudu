@@ -1,3 +1,4 @@
+import { codexSpeedOptions } from './providers/codex-speed.mjs';
 import { nativeLabels, nativeText } from './native-locale.mjs';
 import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
@@ -6,14 +7,16 @@ import { createNativeBoard, NATIVE_BOARD_METHODS } from './native-board.mjs';
 import { createNativeSettings, NATIVE_SETTINGS_METHODS } from './native-settings.mjs';
 import { NATIVE_NOTIFICATION_METHODS } from './native-notifications.mjs';
 import { createNativeFiles } from './native-files.mjs';
+import { understands } from './native-client.mjs';
 import { createNativeSessionActivity, NATIVE_SESSION_ACTIVITY_METHODS } from './native-session-activity.mjs';
 import { sessionChildren } from './dsh-subagents.mjs';
 import { createNativePages, NATIVE_PAGE_METHODS } from './native-pages.mjs';
 import { imageFromBlock } from './native-images.mjs';
 import { videoFromBlock } from './native-videos.mjs';
 import { imagesAsBlocks, markdownImagePath } from './native-markdown-images.mjs';
+import { markdownVideoPath, markdownVideoPreview } from './native-markdown-videos.mjs';
 import { mapLimit } from './providers/async.mjs';
-import { HARNESS_IDS, providerDefault, providerFamily, sessionProviders } from './providers/catalog.mjs';
+import { HARNESS_IDS, harnessName, isHarness, providerDefault, providerFamily, sessionProviders } from './providers/catalog.mjs';
 import { attentionForEvent, contentDigest, EMPTY_ATTENTION, sessionStateForActivity } from './assistant/sessions/session-state.mjs';
 import { validReadPosition } from './assistant/sessions/read-receipts.mjs';
 import { CARD_COMMAND } from './assistant/home/cards.mjs';
@@ -88,6 +91,7 @@ export const NATIVE_METHODS = Object.freeze([
   'workspace.rename',
   'workspace.delete',
   'session.configure',
+  'session.codexSpeed',
   'session.command',
   'file.upload',
   'files.list',
@@ -924,6 +928,32 @@ function approvablePlanReview(call) {
   return question;
 }
 
+export async function respondToPlanReview({ remote, questionBridge, watch }, { sessionId, id, decision }) {
+  if (typeof sessionId !== 'string' || typeof id !== 'string'
+    || !['allow', 'deny'].includes(decision)) fail('BAD_REQUEST');
+  // DSH's plan review is a blocking request. The question registry shows it
+  // on the phone even though it has no entry in the session projection.
+  const live = questionBridge?.list(sessionId).find((call) => call.callId === id);
+  const projection = live ? undefined : await remote.call('session/projections', { sessionId });
+  const pending = live ?? projection?.values?.userQuestions?.active?.find((call) => call.callId === id);
+  const question = approvablePlanReview(pending);
+  if (!question) fail('STALE_APPROVAL');
+  const answers = [{ id: question.id, selected: decision === 'allow' ? [question.intent.approve] : [] }];
+  let accepted;
+  if (live) {
+    const release = watch(sessionId);
+    try {
+      // Like DSH's Discuss button, dismiss the review and give the user the
+      // turn back. An empty answer would immediately send the model back to planning.
+      accepted = decision === 'deny' ? questionBridge.dismiss(sessionId, id) : questionBridge.answer(sessionId, id, answers);
+    } finally { release?.(); }
+  } else {
+    accepted = await remote.call('userQuestions/answer', sessionId, id, { answers });
+  }
+  if (accepted !== true) fail('STALE_APPROVAL');
+  return true;
+}
+
 function approvalsFrom(values, sessionId) {
   const active = values.userQuestions?.active;
   if (!Array.isArray(active) || !sessionId) return [];
@@ -1032,9 +1062,27 @@ let assistantId = () => null;
 // conversation as idle (`ui/lib/harness-foreground.js`), and the phone is told the same (`backgroundOnly`, set when the bridge is made from the providers' foreground watch).
 let backgroundOnlyOf = () => false;
 
-function transcriptFrom(state, changeCounts) {
+// A handoff record as a phone draws it (host/providers/handoff/native-handoff.mjs's records): the two agents' route ids (the app has a logo for each)
+// and the names a person knows them by.
+function phoneHandoff(record) {
+  if (!record?.from?.route || !record.to?.route) return undefined;
+  const side = ({ route }) => ({ agent: route, name: isHarness(route) ? harnessName(route) : 'DeepSeek' });
+  return { from: side(record.from), to: side(record.to) };
+}
+
+const videoPreviews = new WeakMap();
+function videoPreviewFor(entry, cwd) {
+  const cached = videoPreviews.get(entry);
+  if (cached && cached.cwd === cwd) return cached.markdown;
+  const markdown = markdownVideoPreview(entry.text, cwd);
+  videoPreviews.set(entry, { cwd, markdown });
+  return markdown;
+}
+
+function transcriptFrom(state, changeCounts, videoLinks, handoffOf) {
   const hidden = state.summary?.id && state.summary.id === assistantId() ? hiddenOf() : null;
   const shown = hidden?.size ? state.entries.filter((entry) => !(Number.isSafeInteger(entry.seq) && hidden.has(entry.seq))) : state.entries;
+  const cwd = state.summary?.cwd ?? state.values.workingDirectory;
   const entries = shown.map((entry) => {
     // A line of the group chat (the owner's @ message to an issue, its answer) is its command's pair of events too, with what it said that moment.
     if (entry.type === 'command' && entry.name === SAY_COMMAND && entry.outcome === 'success') {
@@ -1046,13 +1094,21 @@ function transcriptFrom(state, changeCounts) {
       const card = cardOf(entry.commandId);
       return card ? { ...entry, card } : entry;
     }
-    if (entry.type !== 'assistant' || !entry.calls) return entry;
+    // The agent switch above the message that carried it (conversation.handoff): the two agents, as the desktop's line draws them.
+    if (entry.type === 'user' && handoffOf && typeof entry.requestId === 'string') {
+      const handoff = handoffOf(entry.requestId);
+      return handoff ? { ...entry, handoff } : entry;
+    }
+    if (entry.type !== 'assistant') return entry;
+    const videoMarkdown = videoLinks && Number.isSafeInteger(entry.seq) ? videoPreviewFor(entry, cwd) : undefined;
+    if (!entry.calls && !videoMarkdown) return entry;
     return {
       ...entry,
-      calls: entry.calls.map((call) => ({
+      ...(videoMarkdown ? { videoMarkdown } : {}),
+      ...(entry.calls ? { calls: entry.calls.map((call) => ({
         ...call, ...toolReference(state.conversation, call.id),
         status: state.callResults.get(call.id) ?? 'running',
-      })),
+      })) } : {}),
     };
   });
   const turns = [...state.turnTimes].map(([turn, info]) => ({
@@ -1124,13 +1180,16 @@ function readPositionOf(state) {
     ? { stream: { turn: live.turn, step: live.step, digest } } : {}) };
 }
 
-function detailFrom(state, { transcript = false, changeCounts, sessionActivity, questionBridge } = {}) {
+function detailFrom(state, { transcript = false, changeCounts, sessionActivity, questionBridge, videoLinks, handoffOf, speedTiers } = {}) {
   const values = questionBridge?.list ? {
     ...state.values,
     userQuestions: { ...state.values.userQuestions, active: questionBridge.list(state.summary.id, state.values.userQuestions?.active ?? []) },
   } : state.values;
   const summary = summaryFrom({ ...state.summary, ...(sessionActivity ? { agentActivity: sessionActivity(state.summary.id) } : {}), projections: { values } });
   const model = values.modelSelection?.next ?? values.modelSelection?.lastUsed;
+  const tiers = model?.provider === 'codex' && !summary.subagent && !summary.isAssistant
+    ? speedTiers?.(model.model) : undefined;
+  const speed = tiers?.length && codexSpeedOptions(model.model, tiers, values.duduCodexSpeed);
   const permission = values.permissions?.currentValue;
   const team = sessionChildren(values);
   const backgroundOnly = summary.status === 'running' && backgroundOnlyOf(state.summary.id) === true;
@@ -1156,7 +1215,7 @@ function detailFrom(state, { transcript = false, changeCounts, sessionActivity, 
     session: backgroundOnly ? { ...summary, backgroundOnly: true } : summary,
     readPosition: readPositionOf(state),
     messages: transcript ? [] : publicMessages(messages, state),
-    ...(transcript ? { transcript: transcriptFrom(state, changeCounts) } : {}),
+    ...(transcript ? { transcript: transcriptFrom(state, changeCounts, videoLinks, handoffOf) } : {}),
     ...(goalFrom(values) ? { goal: goalFrom(values) } : {}),
     ...(todosFrom(values) ? { todos: todosFrom(values) } : {}),
     queuedMessages: queueFrom(values),
@@ -1164,6 +1223,7 @@ function detailFrom(state, { transcript = false, changeCounts, sessionActivity, 
     questions: questionsFrom(values, state.summary.id, approvablePlanReview),
     planMode: planModeFrom(values),
     ...(model?.provider && model?.model ? { modelId: `${model.provider}:${model.model}` } : {}),
+    ...(speed?.tiers?.length ? { codexSpeed: { modelId: modelId('codex', model.model), ...speed } } : {}),
     ...(typeof model?.reasoningEffort === 'string' ? { reasoningEffort: model.reasoningEffort } : {}),
     ...(typeof values.agentPreset === 'string' ? { agentPreset: values.agentPreset } : {}),
     ...(typeof permission === 'string' ? { permissionId: permission } : {}),
@@ -1636,7 +1696,9 @@ const phoneSource = (connection, how) => ({
   how,
 });
 
-export function createNativeBridge({ rpc, pages, navigation, conversationReads, fileTransfers, questionBridge, sessionActivity, acknowledgeRead, sessionSearch, assistantConversation, assistant, board, duduPages, notifications, foreground, submission }) {
+export function createNativeBridge({ rpc, pages, navigation, conversationReads, fileTransfers, questionBridge, codexSpeed, sessionActivity, acknowledgeRead, sessionSearch, assistantConversation, assistant, board, duduPages, notifications, foreground, submission, handoffs }) {
+  // What a phone is told of an agent switch (host/providers/handoff/store.mjs): the agents only, named as the plugin names them.
+  const handoffOf = typeof handoffs?.requestHandoff === 'function' ? (requestId) => phoneHandoff(handoffs.requestHandoff(requestId)) : undefined;
   const remote = createRemote(rpc);
   // How a message from the phone goes in (native-submit-mode.mjs): DSH's rule for the plain Enter. Without it, or when it cannot say, `queue`, what the phone always did.
   const submitMode = (sessionId) => {
@@ -1875,7 +1937,8 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
   async function sessionSummary(sessionId) {
     const row = await findSessionRow(sessionId);
     if (!row) fail('NOT_FOUND');
-    return summaryFrom(await presentationRow(row));
+    // Keep the workspace path for file-link resolution in the watch state.
+    return { ...summaryFrom(await presentationRow(row)), cwd: row.cwd };
   }
 
   function invalidateListForState(sessionId, state) {
@@ -1933,7 +1996,10 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
   }
 
   async function watchSession(params, connection, watchGeneration) {
-    const options = { transcript: params.transcript === true, changeCounts: conversationReads?.changeCounts };
+    const options = { transcript: params.transcript === true, changeCounts: conversationReads?.changeCounts,
+      speedTiers: understands(connection.client, 'conversation.codex-speed') ? codexSpeed?.tiers : undefined,
+      videoLinks: understands(connection.client, 'conversation.video-links'),
+      handoffOf: understands(connection.client, 'conversation.handoff') ? handoffOf : undefined };
     const sessionId = params.id;
     const watchId = params.watchId;
     if (watchId !== undefined && (typeof watchId !== 'string' || !WATCH_ID.test(watchId))) {
@@ -1957,6 +2023,7 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
     let releaseQuestionWatch;
     let releaseGroupWatch;
     let releaseForegroundWatch;
+    let releaseHandoffWatch;
     let cancelled = false;
     let cancellation;
     const isActive = () => !cancelled && !connection.closed && watchGeneration === connection.watchGeneration;
@@ -1966,6 +2033,7 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
       releaseQuestionWatch?.();
       releaseGroupWatch?.();
       releaseForegroundWatch?.();
+      releaseHandoffWatch?.();
       if (connection.nativeAttachmentState?.state === state) connection.nativeAttachmentState = undefined;
       clearTimeout(publishTimer);
       abort.abort();
@@ -2015,6 +2083,8 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
     if (assistantBridge.isSession(sessionId)) releaseGroupWatch = assistant?.onGroupChange?.(schedulePublish);
     // The model answered and only background work keeps the turn open, or that work ended: the phone draws the turn again (`backgroundOnly`).
     releaseForegroundWatch = foreground?.onChange?.((id) => { if (id === sessionId) schedulePublish(); });
+    // A handoff is recorded a moment after its message arrives: the phone draws the conversation again when it is.
+    releaseHandoffWatch = options.handoffOf ? handoffs?.onChange?.((id) => { if (id === sessionId) schedulePublish(); }) : undefined;
     void (async () => {
       try {
         const control = streamHandle(await remote.open('session/control', abort.signal));
@@ -2074,22 +2144,6 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
   }
 
   async function workspaceList() { return loadWorkspaces(); }
-
-  async function permissionsFor(sessionId, id, decision) {
-    if (typeof sessionId !== 'string' || typeof id !== 'string'
-      || !['allow', 'deny'].includes(decision)) fail('BAD_REQUEST');
-    const projection = await remote.call('session/projections', { sessionId });
-    const active = projection?.values?.userQuestions?.active ?? [];
-    const pending = active.find((item) => item.callId === id && approvablePlanReview(item));
-    const question = pending && approvablePlanReview(pending);
-    if (!question) fail('STALE_APPROVAL');
-    const selected = decision === 'allow' ? [question.intent.approve] : [];
-    const answers = [{ id: question.id, selected }];
-    if (questionBridge?.answer(sessionId, id, answers)) return true;
-    const accepted = await remote.call('userQuestions/answer', sessionId, id, { answers });
-    if (accepted !== true) fail('STALE_APPROVAL');
-    return true;
-  }
 
   function watchedSession(connection, sessionId) {
     const watched = connection.nativeAttachmentState;
@@ -2206,6 +2260,28 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
     return video;
   }
 
+  async function resolveVideo(params, connection, signal, seekable) {
+    if (Object.keys(params).some((key) => !['id', 'attachmentId', 'seq', 'source'].includes(key))) fail('BAD_REQUEST');
+    const watched = watchedSession(connection, text(params.id, 256));
+    const assertCurrent = () => { signal?.throwIfAborted(); stillWatched(connection, watched); };
+    let source;
+    if (params.source !== undefined) {
+      if (params.attachmentId !== undefined) fail('BAD_REQUEST');
+      if (!understands(connection.client, 'conversation.video-links')) fail('UNSUPPORTED');
+      const [event, row] = await Promise.all([eventAt(watched, params.seq), findSessionRow(watched.sessionId)]);
+      const path = markdownVideoPath(event, params.source, row?.cwd ?? watched.state.values.workingDirectory);
+      assertCurrent();
+      source = await files.videoSource({ id: watched.sessionId, path });
+    } else {
+      const { attachment } = await videoAttachment(watched, params, assertCurrent);
+      const method = seekable ? 'videoSource' : 'openVideo';
+      if (typeof conversationReads?.[method] !== 'function') fail('UNSUPPORTED');
+      source = await conversationReads[method]({ attachment }, signal);
+    }
+    assertCurrent();
+    return { source, assertCurrent };
+  }
+
   async function readConversation(kind, params) {
     if (!conversationReads) fail('UNSUPPORTED');
     try { return await conversationReads.read(kind, params); }
@@ -2259,19 +2335,19 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
       return { receiptId: result.receiptId, name: displayName(result.file.name, 'file'), bytes: result.file.bytes };
     },
     async openVideo(params, connection, signal) {
-      if (Object.keys(params).some((key) => !['id', 'attachmentId', 'seq'].includes(key))) fail('BAD_REQUEST');
-      const watched = watchedSession(connection, text(params.id, 256));
-      const assertCurrent = () => { signal?.throwIfAborted(); stillWatched(connection, watched); };
-      const video = await videoAttachment(watched, params, assertCurrent);
-      if (typeof conversationReads?.openVideo !== 'function') fail('UNSUPPORTED');
-      const opened = conversationReads.openVideo({ attachment: video.attachment }, signal);
+      const { source, assertCurrent } = await resolveVideo(params, connection, signal, false);
       return {
-        ...opened,
+        name: source.name, mediaType: source.mediaType, bytes: source.bytes,
         data: (async function* () {
-          for await (const chunk of opened.data) { assertCurrent(); yield chunk; }
+          const stream = source.data ?? source.read(0, source.bytes - 1, signal);
+          for await (const chunk of stream) { assertCurrent(); yield chunk; }
           assertCurrent();
         })(),
       };
+    },
+    async prepareVideo(params, connection, signal) {
+      if (!understands(connection.client, 'conversation.video-stream')) fail('UNSUPPORTED');
+      return resolveVideo(params, connection, signal, true);
     },
     async closeConnection(connection) {
       await pageBridge.closeConnection(connection);
@@ -2412,7 +2488,9 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
         }
         case 'session.open':
           connection.selectedSessionId = params.id;
-          return readSessionDetail(params.id, { transcript: params.transcript === true, subagent: params.subagent });
+          return readSessionDetail(params.id, { transcript: params.transcript === true, subagent: params.subagent,
+            speedTiers: understands(connection.client, 'conversation.codex-speed') ? codexSpeed?.tiers : undefined,
+            videoLinks: understands(connection.client, 'conversation.video-links') });
         case 'session.page': {
           const watched = watchedSession(connection, params.id);
           const throughSeq = params.throughSeq ?? watched.state.conversation.cursor;
@@ -2425,7 +2503,7 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
           stillWatched(connection, watched);
           const state = emptySessionState(watched.state.summary);
           installSnapshot(state, { ...page, cursor: throughSeq }, params.id);
-          return { transcript: transcriptFrom(state, conversationReads?.changeCounts) };
+          return { transcript: transcriptFrom(state, conversationReads?.changeCounts, understands(connection.client, 'conversation.video-links'), understands(connection.client, 'conversation.handoff') ? handoffOf : undefined) };
         }
         case 'session.tool': {
           const watched = watchedSession(connection, params.id);
@@ -2593,6 +2671,15 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
           await remote.call('session/rename', { sessionId, title });
           return {};
         }
+        case 'session.codexSpeed': {
+          if (!understands(connection.client, 'conversation.codex-speed') || !codexSpeed?.set) fail('UNSUPPORTED');
+          const { id, modelId: selected, tier } = params;
+          if (typeof id !== 'string' || !id || id.length > 256 || typeof selected !== 'string'
+            || !selected.startsWith('codex:') || !['standard', 'priority', 'ultrafast'].includes(tier)) fail('BAD_REQUEST');
+          const result = await codexSpeed.set({ session: 'dsh:' + id, model: selected.slice('codex:'.length), tier });
+          if (result?.outcome !== 'success') fail(result?.outcome === 'needs_clarification' ? 'BAD_REQUEST' : 'UPSTREAM_UNAVAILABLE');
+          return { tier: result.tier };
+        }
         case 'session.configure': {
           const sessionId = text(params.id, 256);
           if (!sessionId) fail('BAD_REQUEST');
@@ -2739,7 +2826,9 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
           }).filter((item) => item.id && item.name)];
         }
         case 'approval.respond':
-          return permissionsFor(params.sessionId, params.id, params.decision);
+          return respondToPlanReview({
+            remote, questionBridge, watch: (sessionId) => { watchedSession(connection, sessionId); },
+          }, params);
         default:
           fail('UNSUPPORTED');
       }

@@ -14,6 +14,7 @@ const NEEDS_YOU_COLORS = {
 const CONVERSATION_FIND = { label: '搜索当前会话', empty: '无匹配', previous: '上一处', next: '下一处' };
 
 const en = {
+  codexSpeed: { standard: 'Standard', priority: 'Fast', ultrafast: 'Ultrafast' },
   conversationFind: { label: 'Search this conversation', empty: 'No matches', previous: 'Previous match', next: 'Next match' },
   needsYouColors: {
     mist: 'Mist blue', indigo: 'Indigo', teal: 'Teal', mauve: 'Mauve', 'rose-gray': 'Rose gray', slate: 'Slate', gold: 'Gold',
@@ -401,6 +402,7 @@ const en = {
   },
   attachments: { download: 'Download', copyImage: 'Copy image', copyLink: 'Copy link' }, // NEW: issue attachment controls, pending wording review
   issuePin: { on: 'Pin', off: 'Unpin' },
+  handoff: { pending: 'Context handoff pending', done: 'Context handoff', switchTitle: 'Switch agent', switchBody: 'Switching agents triggers a context handoff', confirm: 'Confirm' }, // NEW: T3 Code's two rows: before the next message (at the end of the conversation) and above the message that carried it
   noAgent: 'No agent',
   today: 'Today',
   // NEW: the hint shown when the mouse rests on a due date (the doc asks for date and days left or overdue).
@@ -448,6 +450,7 @@ const en = {
 };
 
 const zh = {
+  codexSpeed: { standard: 'Standard', priority: 'Fast', ultrafast: 'Ultrafast' },
   conversationFind: CONVERSATION_FIND,
   needsYouColors: NEEDS_YOU_COLORS,
   tasks: {
@@ -744,6 +747,7 @@ const zh = {
       memory_remember: '已记录', memory_forget: '已忘记', connector_register: '已添加连接器', collector_register: '已添加收集器', dashboard_add: '已添加小组件', dashboard_remove: '已移除小组件', dashboard_reset: '已恢复版面' },
   },
   issuePin: { on: '置顶', off: '取消置顶' },
+  handoff: { pending: '待交接', done: '已交接', switchTitle: '切换智能体', switchBody: '切换智能体会触发会话交接', confirm: '确认' }, // the owner's words (2026-12-09: 「嘟嘟也区分待交接已交接」)
   noAgent: '未分配', today: '今天', dueIn: (n) => `${n} 天后`, overdue: (n) => `逾期 ${n} 天`, empty: '没有事项', loadFailed: '事项没能加载', retry: '重试',
   shell: {
     unavailable: '连接暂时不可用。', reading: '正在读取连接配置…', loading: '正在读取…', busy: '处理中…', phone: '手机控制',

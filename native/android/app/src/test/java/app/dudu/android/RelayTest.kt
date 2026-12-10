@@ -154,6 +154,8 @@ class RelayTest {
             refused { client.request("file.upload", json("id" to "s")) }
             refused { client.upload("s", "a.bin", 3) { ByteArrayInputStream(ByteArray(3)) } }
             refused { client.video(json()) { ByteArrayOutputStream() } }
+            refused { client.videoCover(json()) }
+            refused { client.videoStream(json()) }
             refused { client.openPage("plugins", null, null, "mac") }
             assertEquals("nothing was sent", sent, server.requestCount)
             client.request("board.list")

@@ -18,6 +18,8 @@ enum DuduGlyph: CaseIterable {
     case issueProject, issueLabel, dueDate, issueStatus, issuePriority
     case pin, unpin, rename, issueDetails
     case listFilter, issueSource, filterStatus, filterDates
+    /// The strip above the message that carried an agent switch (`HandoffStrip`): Lucide's ArrowRightLeft, and ArrowRight between the two agents.
+    case handoff, handoffTo
     /// Fill in the context of a collected record (the desktop's `RefreshCw`, in its record menu and the row's buttons; the owner, 2026-11-11: "刷新图标吧").
     case completeContext
     /// The quota (the desktop's `Gauge`: the header icon and the chat's 额度 button), the board's second button (owner, 2026-11-11).
@@ -40,6 +42,8 @@ enum DuduGlyph: CaseIterable {
     var lucide: LucideIconName {
         switch self {
         case .menu: return .menu
+        case .handoff: return .arrowRightLeft
+        case .handoffTo: return .arrowRight
         case .panel: return .panelRight
         case .camera: return .camera
         case .image: return .image

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { contentDigest } from '../host/assistant/sessions/session-state.mjs';
 import { createNativeQuestions } from '../host/native-questions.mjs';
+import { createContextHandoffStore } from '../host/providers/handoff/store.mjs';
 import {
   NATIVE_METHODS,
   createNativeBridge,
@@ -58,6 +63,7 @@ function makeHarness({
   workspaces = { items: [] },
   conversationReads,
   questionBridge,
+  codexSpeed,
   sessionActivity,
   acknowledgeRead,
   sessionSearch,
@@ -65,6 +71,7 @@ function makeHarness({
   assistant,
   fileTransfers,
   foreground,
+  handoffs,
   streams = {},
 } = {}) {
   const calls = [];
@@ -110,8 +117,28 @@ function makeHarness({
       throw new Error(`unexpected stream endpoint: ${endpoint}`);
     },
   };
-  return { bridge: createNativeBridge({ rpc, conversationReads, fileTransfers, questionBridge, sessionActivity, acknowledgeRead, sessionSearch, assistantConversation, assistant, foreground }), calls };
+  return { bridge: createNativeBridge({ rpc, conversationReads, fileTransfers, questionBridge, codexSpeed, sessionActivity, acknowledgeRead, sessionSearch, assistantConversation, assistant, foreground, handoffs }), calls };
 }
+
+test('phone Codex speed follows the current model and changes only its service tier', async () => {
+  const values = { modelSelection: { next: { provider: 'codex', model: 'a:b', reasoningEffort: 'xhigh' } },
+    duduCodexSpeed: { model: 'a:b', tier: 'priority' } };
+  const writes = [];
+  const { bridge, calls } = makeHarness({
+    snapshot: { type: 'snapshot', cursor: 0, records: [], projections: { values } },
+    codexSpeed: { tiers: () => ['priority', 'unknown'], set: args => { writes.push(args); return { outcome: 'success', tier: args.tier }; } },
+  });
+  const params = { id: 'session-1' };
+  const capable = { client: { capabilities: ['conversation.codex-speed'] } };
+  assert.equal((await bridge.dispatch('session.open', params, {})).codexSpeed, undefined);
+  const detail = await bridge.dispatch('session.open', params, capable);
+  assert.deepEqual(detail.codexSpeed, { modelId: 'codex:a:b', tier: 'priority', tiers: ['priority'] });
+  await bridge.dispatch('session.codexSpeed', { ...params, modelId: detail.modelId, tier: 'standard' }, capable);
+  assert.deepEqual(writes, [{ session: 'dsh:session-1', model: 'a:b', tier: 'standard' }]);
+  assert.ok(!calls.some(call => call.endpoint === 'session/selectModel'));
+  values.modelSelection.next.provider = 'claude';
+  assert.equal((await bridge.dispatch('session.open', params, capable)).codexSpeed, undefined);
+});
 
 test('opening the assistant reuses its scoped session and ignores caller-supplied identities', async () => {
   const id = 'dudu-assistant-existing';
@@ -958,6 +985,83 @@ function attachmentConnection() {
   };
 }
 
+test('assistant video links preview and stream only from the exact watched reply', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dudu-video-reply-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const name = 'recording (1).mov';
+  const bytes = Buffer.from('original video bytes');
+  const file = join(cwd, name);
+  await writeFile(file, bytes);
+  const text = `Here is the recording.\n\n[Original](<${pathToFileURL(file).href}>)\n\n[Online](https://example.test/other.mp4)`;
+  const records = [
+    eventMessage('reply', 1, text),
+    surface('user/message', 2, 1001, { id: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] }),
+  ];
+  const { bridge } = makeHarness({
+    rows: [{ sessionId: 'session-1', cwd, title: 'Video', status: 'idle' }],
+    snapshot: { type: 'snapshot', cursor: 2, records, projections: { values: {} } },
+    responses: { 'session/page': { records } },
+  });
+  const params = { id: 'session-1', transcript: true };
+  const baseline = await bridge.dispatch('session.open', params, {});
+  assert.equal(baseline.transcript.entries[0].videoMarkdown, undefined);
+  const connection = { ...attachmentConnection(), client: { capabilities: ['conversation.video-links'] } };
+  t.after(() => connection.cancel());
+  const detail = await bridge.dispatch('session.watch', params, connection, { watchGeneration: 1 });
+  const reply = detail.transcript.entries[0];
+  assert.equal(reply.text, text);
+  const marker = reply.videoMarkdown.match(/!\[recording \(1\)\.mov\]\(dudu-video:\/([a-f0-9]{64})\/recording%20%281%29\.mov\)/u);
+  assert.ok(marker);
+  assert.ok(reply.videoMarkdown.includes('[Online](https://example.test/other.mp4)'));
+  const selector = { id: 'session-1', seq: 1, source: marker[1] };
+  const stream = await bridge.openVideo(selector, connection);
+  const chunks = [];
+  for await (const chunk of stream.data) chunks.push(chunk);
+  assert.equal(stream.mediaType, 'video/quicktime');
+  assert.equal(stream.bytes, bytes.length);
+  assert.deepEqual(Buffer.concat(chunks), bytes);
+  await assert.rejects(bridge.prepareVideo(selector, connection), { code: 'UNSUPPORTED' });
+  connection.client.capabilities.push('conversation.video-stream');
+  const playback = await bridge.prepareVideo(selector, connection);
+  const range = [];
+  for await (const chunk of playback.source.read(2, 6)) range.push(chunk);
+  assert.deepEqual(Buffer.concat(range), bytes.subarray(2, 7));
+  await assert.rejects(bridge.prepareVideo({ ...selector, seq: 2 }, connection), { code: 'NOT_FOUND' });
+  await assert.rejects(bridge.openVideo({ ...selector, seq: 2 }, connection), { code: 'NOT_FOUND' });
+  await assert.rejects(bridge.openVideo({ ...selector, source: 'f'.repeat(64) }, connection), { code: 'NOT_FOUND' });
+  await assert.rejects(bridge.openVideo({ ...selector, path: file }, connection), { code: 'BAD_REQUEST' });
+  connection.watchGeneration++;
+  assert.throws(playback.assertCurrent, { code: 'NOT_FOUND' });
+});
+
+test('an agent switch is drawn above the message that carried it, for an app that asks (conversation.handoff), and drawn again when it is recorded', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = createContextHandoffStore();
+  const records = [
+    surface('user/message', 1, 1001, { id: 'm1', source: { kind: 'user', rpcId: 'rpc-1' }, content: [{ type: 'text', text: '更新到我的 iphone 上' }] }),
+  ];
+  const { bridge } = makeHarness({
+    snapshot: { type: 'snapshot', cursor: 1, records, projections: { values: {} } }, handoffs: store,
+  });
+  const record = { id: 'h', sessionId: 'session-1', rpcIds: ['rpc-1'], from: { route: 'codex', model: 'm' }, to: { route: 'deepseek', model: 'n' }, delivery: { status: 'native' } };
+  store.save(record);
+  const params = { id: 'session-1', transcript: true };
+  assert.equal((await bridge.dispatch('session.open', params, {})).transcript.entries[0].handoff, undefined, 'a phone that did not ask is answered as before');
+
+  const connection = { ...attachmentConnection(), client: { capabilities: ['conversation.handoff'] } };
+  const sent: any[] = [];
+  connection.sendEvent = (topic, payload) => sent.push({ topic, payload });
+  t.after(() => connection.cancel());
+  const detail = await bridge.dispatch('session.watch', params, connection, { watchGeneration: 1 });
+  assert.deepEqual(detail.transcript.entries[0].handoff, { from: { agent: 'codex', name: 'ChatGPT' }, to: { agent: 'deepseek', name: 'DeepSeek' } });
+
+  // Recorded a moment after its message: the watched phone gets the conversation again.
+  store.save({ ...record, id: 'h2', rpcIds: ['rpc-1'], from: { route: 'claude' }, to: { route: 'codex' } });
+  t.mock.timers.tick(150);
+  const again = sent.filter((event) => event.topic === 'session.snapshot').at(-1);
+  assert.deepEqual(again?.payload.transcript.entries[0].handoff, { from: { agent: 'claude', name: 'Claude' }, to: { agent: 'codex', name: 'ChatGPT' } });
+});
+
 test('blocking harness questions publish to the watched phone and answers return to the exact live request without a timed projection', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let request;
@@ -993,6 +1097,55 @@ test('blocking harness questions publish to the watched phone and answers return
   assert.deepEqual(events.at(-1).payload.questions, []);
   assert.equal(calls.some((call) => call.endpoint === 'userQuestions/answer'), false, 'blocking answers do not become unrelated steered messages');
   await assert.rejects(bridge.dispatch('question.answer', { id: 'session-1', callId: 'native-host-question', answers }, connection), { code: 'STALE_APPROVAL' });
+});
+
+test('native plan review settles DSH’s blocking request without a question projection', async (t) => {
+  for (const decision of ['deny', 'allow']) {
+    await t.test(decision, async (t) => {
+      let request;
+      const questionBridge = createNativeQuestions({ events: { on(_event, listener) { request = listener; return () => {}; } } });
+      const { bridge, calls } = makeHarness({
+        snapshot: { type: 'snapshot', cursor: 0, records: [], projections: { values: {} } },
+        questionBridge,
+      });
+      const connection = attachmentConnection();
+      const turn = new AbortController();
+      t.after(async () => { turn.abort(); await connection.stopWatch(); questionBridge.close(); });
+      const pending = request({
+        agent: { session: { id: 'session-1' } }, signal: turn.signal,
+        questions: [{
+          id: 'plan-review', question: 'Approve this plan and leave plan mode?', detail: '# Plan',
+          options: [{ label: 'Approve' }, { label: 'Keep planning' }],
+          intent: { kind: 'plan-review', approve: 'Approve' },
+        }],
+      }, () => new Promise(() => {}));
+      pending.catch(() => {});
+      const detail = await bridge.dispatch('session.watch', { id: 'session-1', transcript: true }, connection, { watchGeneration: 1 });
+      assert.equal(detail.approvals.length, 1);
+      const { id, sessionId } = detail.approvals[0];
+      await assert.rejects(bridge.dispatch('approval.respond', { id, sessionId, decision }, {}), { code: 'NOT_FOUND' });
+      assert.equal(await bridge.dispatch('approval.respond', { id, sessionId, decision }, connection), true);
+      if (decision === 'deny') {
+        await assert.rejects(pending, { name: 'UserQuestionError', code: 'ASK_CANCELLED' });
+      } else {
+        assert.deepEqual(await pending, { answers: [{ id: 'plan-review', selected: ['Approve'] }] });
+      }
+      assert.equal(turn.signal.aborted, false);
+      await assert.rejects(bridge.dispatch('approval.respond', { id, sessionId, decision }, connection), { code: 'STALE_APPROVAL' });
+      assert.equal(calls.some(({ endpoint }) => endpoint === 'userQuestions/answer'), false);
+    });
+  }
+});
+
+test('projected plan reviews keep their upstream answer contract', async () => {
+  const { bridge, calls } = makeHarness({ projections: { userQuestions: { active: [{
+    callId: 'plan', questions: [{ id: 'review', question: 'Proceed?', options: [{ label: 'Yes' }],
+      intent: { kind: 'plan-review', approve: 'Yes' } }],
+  }] } } });
+  for (const [decision, selected] of [['allow', ['Yes']], ['deny', []]]) {
+    assert.equal(await bridge.dispatch('approval.respond', { sessionId: 'session-1', id: 'plan', decision }, {}), true);
+    assert.deepEqual(calls.at(-1)?.args, ['session-1', 'plan', { answers: [{ id: 'review', selected }] }]);
+  }
 });
 
 test('native child history keeps its canonical parent address through watch and pagination', async () => {

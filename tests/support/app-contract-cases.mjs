@@ -19,13 +19,42 @@ export function shapeOf(value, path = '', out = new Set()) {
   return out;
 }
 
+async function sampleVideoReply(load, cwd) {
+  const available = await load('host/native-markdown-videos.mjs').then(() => true, () => false);
+  if (!available) return {};
+  const { createNativeBridge } = await load('host/native-bridge.mjs');
+  const id = 'video-session';
+  const row = { sessionId: id, title: 'Movie', cwd, status: 'idle', updatedAt: NOW };
+  const bridge = createNativeBridge({ rpc: {
+    async call(_channel, endpoint) {
+      return endpoint === 'session/list' ? { items: [row] } : {};
+    },
+    async *open(_channel, endpoint) {
+      if (endpoint === 'session/follow') yield {
+        type: 'snapshot', cursor: 1, projections: { values: {} },
+        records: [{ type: 'event', event: {
+          type: 'assistant/message', seq: 1, time: NOW, surfaceOp: 'append',
+          data: { message: { id: 'movie', content: [{ type: 'text', text: '[Movie](movie.mov)' }] } },
+        } }],
+      };
+    },
+  } });
+  return { 'session.open (video links)': await bridge.dispatch('session.open', { id, transcript: true }, {
+    client: { capabilities: ['conversation.video-links'] },
+  }) };
+}
+
 async function sampleNativeHTTP(load) {
+  const available = await load('host/native-video-cover.mjs').then(() => true, () => false);
+  if (!available) return {};
   const { createNativeServer } = await load('host/native-server.mjs');
   const token = 't'.repeat(43);
   const server = await createNativeServer({
     host: '127.0.0.1', port: 0, computer: { id: 'computer', name: 'Computer' },
     pairingStore: { authenticate: async (value) => value === token ? 'phone' : undefined, proof: () => '' },
     dispatch: async () => ({}),
+    prepareVideo: async () => ({ source: {}, assertCurrent() {} }),
+    readVideoCover: async () => ({ mediaType: 'image/jpeg', data: '/9j/' }),
     relayInfo: () => ({ hostId: 'abcdefghijklmnop' }),
   });
   try {
@@ -40,7 +69,12 @@ async function sampleNativeHTTP(load) {
       });
       return response.json();
     }
-    const responses = {};
+    const params = { id: 'movie', attachmentId: 'message:0', seq: 1 };
+    await post('connect', { capabilities: ['conversation.video-stream'] });
+    const responses = {
+      'file/video/cover': await post('file/video/cover', params),
+      'file/video/stream': await post('file/video/stream', params),
+    };
     if (server.startRelayListener) {
       const relayAddress = `http://127.0.0.1:${await server.startRelayListener()}`;
       responses['connect (Relay images)'] = await post('connect', { capabilities: ['relay', 'relay.images'] }, relayAddress);
@@ -152,6 +186,7 @@ export async function sampleResponses(root) {
     const forwardContext = { client: { capabilities: ['inbox.forward-note'] } };
     const forwardTargets = await board.dispatch('issue.pick', { withSession: true }, forwardContext);
     return {
+      ...await sampleVideoReply(load, root),
       ...await sampleNativeHTTP(load),
       'session.team': await activity.dispatch('session.team', { id: 'parent' }),
       'board.list (the chat list)': await board.dispatch('board.list', { layout: 'chat', tab: 'all', filterData: true }),

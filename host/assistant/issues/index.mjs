@@ -20,6 +20,8 @@
 //                           an option with count 0 is listed only while the filter selects it
 //   get(id, { logLimit, logCursor })   -> { issue (with sessions), log, activeQuestion, nextLogCursor }
 //   add(fields, meta) / update(id, patch, meta) / assign(id, { agent, session, ...meta }) / snooze(id, until, meta)
+//   switchAgent(id, { agent, selection?, ...meta })  the conversation of an assigned issue goes on with another agent: same session
+//                           and project (assign refuses another agent once there is one)
 //   complete(id, { outcome, ...meta }) / cancel(id, { reason, ...meta }) / log(id, { kind, text, data, ...meta })
 //                           meta = { actor, reason, groupId }; every successful change returns { issue, eventId }
 //   search(q, { limit, tab }), counts(), events({ issueId, limit, cursor }), export(), close()
@@ -622,11 +624,12 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     if ('project' in after) references.assign(id, after.project);
   }
 
-  // Status moves carry their own bookkeeping; this is the one place that knows it.
-  function settle(current, fields, ctx) {
+  // Status moves carry their own bookkeeping; this is the one place that knows it. `switch` (switchAgent) is the one change of
+  // an assigned agent: the conversation keeps its session and goes on with another agent (T3 Code's provider switch).
+  function settle(current, fields, ctx, action) {
     const next = { ...current, ...fields };
     if (current !== BLANK && current.agent && (
-      ('agent' in fields && next.agent !== current.agent) ||
+      ('agent' in fields && next.agent !== current.agent && action !== 'switch') ||
       ('project' in fields && (next.project?.path !== current.project?.path || next.project?.name !== current.project?.name))
     )) throw new Invalid('An assigned agent and its project cannot be changed.');
     if (current !== BLANK && 'project' in fields && current.project?.path !== next.project?.path) {
@@ -657,7 +660,7 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     const row = loadRow(id);
     const current = fieldsOf(row);
     if ('parent' in fields && (fields.parent ?? null) !== (row.parent_id ?? null)) checkParent(id, fields.parent);
-    const next = settle(current, fields, ctx);
+    const next = settle(current, fields, ctx, action);
     const { before, after } = diff(current, next);
     if (!Object.keys(after).length) {
       if (action !== 'assign' || !ctx.selection) return noOp('Nothing changed.', { issue: toIssue(row) });
@@ -669,7 +672,7 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     if ('session' in after) trackSessions(id, next, ctx.at);
     const eventId = addEvent(ctx, action, id, before, after);
     for (const entry of logEntries(before, after, next, ctx.reason, isFinished)) {
-      if (action === 'assign' && entry.kind === 'assign' && ctx.selection) entry.data = { ...entry.data, selection: ctx.selection, projectPath: next.project?.path };
+      if ((action === 'assign' || action === 'switch') && entry.kind === 'assign' && ctx.selection) entry.data = { ...entry.data, selection: ctx.selection, projectPath: next.project?.path };
       addLog(id, ctx, entry);
     }
     return success({ issue: toIssue(loadRow(id)), eventId });
@@ -714,6 +717,19 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     if (!validIssueSelection(meta.selection, agent)) throw new Invalid('The model must belong to the assigned agent.');
     const current = fieldsOf(loadRow(parseId(rawId)));
     return change(rawId, { agent, session: session ?? (current.agent === agent ? current.session : null), ...(project === undefined ? {} : { project }) }, 'assign', meta);
+  }
+
+  // The issue's conversation goes on with another agent: same session, same project; the agent of its open session row follows.
+  function switchAgent(rawId, input) {
+    const { agent, ...meta } = input ?? {};
+    const id = parseId(rawId);
+    const current = fieldsOf(loadRow(id));
+    if (typeof agent !== 'string' || !agent) throw new Invalid('agent is required');
+    if (!current.agent || !current.session) throw new Invalid('Only an issue with an agent and a session switches agents.', 'Assign an agent first.');
+    if (!validIssueSelection(meta.selection, agent)) throw new Invalid('The model must belong to the assigned agent.');
+    const result = change(id, { agent }, 'switch', meta);
+    if (result.outcome === 'success') stmt('UPDATE issue_sessions SET agent = ? WHERE issue_id = ? AND session_key = ? AND closed_at IS NULL').run(agent, id, current.session);
+    return result;
   }
 
   function snooze(rawId, until, meta) {
@@ -1158,6 +1174,7 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     update: guarded((id, patch, meta) => change(id, patch, 'update', meta)),
     log: guarded(log),
     assign: guarded(assign),
+    switchAgent: guarded(switchAgent),
     snooze: guarded(snooze),
     complete: guarded(complete),
     cancel: guarded(cancel),

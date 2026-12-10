@@ -32,6 +32,7 @@ export { connectLocale, getLocale, intlLocale, subscribeLocale } from './lib/loc
 export { T } from './strings.js';
 export { AgentLogo } from './issues/AgentLogo.jsx';
 export { SidebarAgent } from './sessions/SidebarAgent.jsx';
+export { ConversationVideos } from './sessions/ConversationVideos.jsx';
 export { createSidebarActivity } from './sessions/sidebar-state.js';
 export { installChatAutoHistory } from './lib/auto-chat-history.js';
 export { installSessionHistoryCache } from './lib/session-history-cache.js';
@@ -43,6 +44,9 @@ export { installSessionReadReceipts } from './lib/session-read-receipts.js';
 export { installSessionActivityUpdates } from './lib/session-activity-updates.js';
 export { installHarnessStats } from './lib/harness-stats.js';
 export { installHarnessForeground } from './lib/harness-foreground.js';
+export { installCodexSpeed } from './lib/codex-speed.jsx';
+export { installContextUsage } from './lib/context-usage.js';
+export { installContextHandoff } from './lib/context-handoff.js';
 export { installCollectorNotifications } from './collector/notifications.js';
 export { installIssueHeader, ISSUE_HEADER_SLOT } from './lib/session-header.jsx';
 export { SessionTasksAction } from './tasks/SessionTasks.jsx';

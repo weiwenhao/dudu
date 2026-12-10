@@ -95,6 +95,18 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
     val composerHeight = remember { mutableIntStateOf(0) }
     val coroutine = rememberCoroutineScope()
     val session = state.session
+    val sessionSummary = session?.raw?.optJSONObject("session")
+    val sessionAgent = sessionSummary?.nullableString("agent")
+    val selectedModel = session?.raw?.nullableString("modelId")
+    val selectedProvider = state.catalog.rows("providers").firstOrNull {
+        selectedModel in it.optJSONArray("modelIds")?.strings().orEmpty()
+    }?.nullableString("id")
+    val route = selectedModel?.substringBefore(':') ?: sessionSummary?.nullableString("providerId")
+    val supportsPlanMode = session != null && !state.isAssistant && when {
+        selectedProvider != null -> selectedProvider == "deepseek"
+        route in agentMarks && route != "deepseek" -> false
+        else -> sessionAgent == null || sessionAgent == "deepseek"
+    }
     val actions = rememberActions()
     var controls by remember { mutableStateOf(false) }
     var permissions by remember { mutableStateOf(false) }
@@ -432,6 +444,7 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
     }
     // Plan mode on says nothing (the history shows it), a refusal does (the iPhone's `runPlanCommand`).
     fun togglePlan() {
+        if (!supportsPlanMode) return
         runCommand("plan", if (session?.raw?.optBoolean("planMode") == true) "off" else null) { if (it.isError) report("plan", it) }
     }
     // A compaction the history shows needs no word; nothing to compact, a refusal or an older computer does (the iPhone's `compactConversation`).
@@ -444,6 +457,10 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
     }
     // /compact, /plan or /goal … written in the box runs as from the + sheet; the box empties when it worked and still holds what was written.
     fun typedCommand(name: String, argument: String, submitted: String) {
+        if (name == "plan" && !supportsPlanMode) {
+            failure = "UNSUPPORTED"
+            return
+        }
         runCommand(name, argument) { outcome ->
             when (name) {
                 "plan" -> if (outcome.isError) report(name, outcome)
@@ -605,7 +622,7 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
                                     val muted = MaterialTheme.colorScheme.onSurfaceVariant
                                     // The iPhone's placeholder: a goal's, plan mode's (描述你的任务以生成计划), or 发消息.
                                     val placeholder = if (goalIntent) w("输入目标，智能体将持续执行")
-                                        else if (session?.raw?.optBoolean("planMode") == true) w("描述你的任务以生成计划") else stringResource(R.string.message)
+                                        else if (supportsPlanMode && session?.raw?.optBoolean("planMode") == true) w("描述你的任务以生成计划") else stringResource(R.string.message)
                                     if (goalIntent) {
                                         val tokenLabel = w("目标指令，点按取消")
                                         Text(goalToken, Modifier.align(Alignment.Top).padding(top = 12.dp, end = 6.dp)
@@ -715,7 +732,8 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
                                             seq = if (raw.has("seq")) raw.getLong("seq") else null) }
                                     row.message.role == "command" || row.message.role == "compaction" -> CommandRow(row.message)
                                     row.message.role == "trigger" -> TriggerRow(row.message)
-                                    else -> MessageView(row.message, state, model, actions)
+                                    // The agent switch that an owner's message carried is one line above it (`conversation.handoff`).
+                                    else -> HandoffAbove(row.handoff) { MessageView(row.message, state, model, actions) }
                                 }
                             }
                             is TranscriptRow.Turn -> TranscriptTurn(row, session, connected = state.connected,
@@ -785,7 +803,7 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
         stop = { attachmentMenu = false; stop() },
         canAddPhotos = state.attachments.count { it.has("dataBase64") } < PHOTO_LIMIT,
         canAddFiles = state.attachments.count { it.has("receiptId") } < FILE_LIMIT && !actions.busy,
-        planEnabled = !planChanging)
+        showsPlan = supportsPlanMode, planEnabled = !planChanging)
     quickSheet?.let { AssistantQuickSheet(it, state, model) { quickSheet = null } }
     // A waiting message and the goal are edited in a sheet of their own (the iPhone's `QueuedMessageEditor`, `GoalEditorSheet`), which keeps what went wrong until it is put away.
     queueEditing?.let { queued ->
@@ -856,7 +874,7 @@ private fun MessageView(message: Message, state: UiState, model: DuduViewModel, 
                             RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomEnd = 4.dp, bottomStart = 24.dp))
                         .padding(horizontal = 16.dp, vertical = 12.dp), fontSize = 17.sp, lineHeight = 26.sp)
                 }
-                else Markdown(message.text, selectable = false,
+                else Markdown(raw.nullableString("videoMarkdown") ?: message.text, selectable = false,
                     picture = conversationMarkdownPicture(session.id, seq, model, waitsForSequence = message.streaming))
             }
             if (others.isNotEmpty()) PendingMessage(pendingTail) { FileChips(others) }

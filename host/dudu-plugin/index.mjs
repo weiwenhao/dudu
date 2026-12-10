@@ -12,6 +12,7 @@ import { createNativePages } from './dist/native-pages.mjs';
 import { createDuduPages } from './dist/phone-pages.mjs';
 import { createConversationReads } from './dist/native-conversation-reads.mjs';
 import { createNativeFileTransfers } from './dist/native-file-transfers.mjs';
+import { createDesktopVideoHandler } from './dist/desktop-video.mjs';
 import { createNativeQuestions } from './dist/native-questions.mjs';
 import { desktopPackageIdentity, writeDesktopRuntime } from './dist/desktop-runtime.mjs';
 import { createNativeDiagnostics } from './dist/native-diagnostics.mjs';
@@ -25,11 +26,15 @@ import { createSessionTools } from './dist/providers/cron-tools.mjs';
 import { createLinkStore, createNativeSessions } from './dist/providers/native/index.mjs';
 import { createOverview } from './dist/providers/native/overview.mjs';
 import { createPluginQuota, handleQuota } from './dist/providers/quota/index.mjs';
+import { contextUsageTracker, handleContextUsage } from './dist/providers/context-usage.mjs';
+import { contextHandoffs, handleContextHandoff } from './dist/providers/handoff/store.mjs';
+import { createNativeHandoffs, handlePendingHandoff } from './dist/providers/handoff/native-handoff.mjs';
 import { claudeProvider } from './dist/providers/drivers/claude.mjs';
 import { codexProvider } from './dist/providers/drivers/codex.mjs';
 import { piProvider } from './dist/providers/drivers/pi.mjs';
 import { universalProviders } from './dist/providers/drivers/universal.mjs';
 import { isHarness } from './dist/providers/catalog.mjs';
+import { installPlanCommandScope } from './dist/providers/plan-commands.mjs';
 import { permissionOf } from './dist/providers/permission.mjs';
 import { createIssues } from './dist/assistant/issues/index.mjs';
 import { createIssuesApi, ISSUE_ACTIONS } from './dist/assistant/issues/api.mjs';
@@ -80,6 +85,9 @@ import { createSessionCleanup } from './dist/assistant/home/session-cleanup.mjs'
 import { activityReaderOf, sessionActivityProjection } from './dist/assistant/sessions/activity-projection.mjs';
 import { createReadReceipts, validReadPosition } from './dist/assistant/sessions/read-receipts.mjs';
 import { createSessionActivity } from './dist/assistant/sessions/session-activity.mjs';
+import { withAbort } from './dist/providers/async.mjs';
+import { LONG_POLL_MS } from './dist/long-poll.mjs';
+import { codexServiceTier, codexSpeedProjection, sessionSpeed } from './dist/providers/codex-speed.mjs';
 import { harnessTimingProjection } from './dist/providers/stats.mjs';
 import { canReadSessionHistory, readSessionHistory } from './dist/dsh-session-history.mjs';
 
@@ -148,12 +156,24 @@ export const inject = {
 // The two halves do not depend on each other. The phone control needs a DSH new enough to hand out peers (the
 // Desktop's); the providers work wherever DSH can route models, such as `dsh web`.
 async function startProviders(ctx, folder, assignment) {
+  // Use the host's own Session module so the record and the session share the same runtime.
+  const records = await ctx.loader?.import('@deepseek-ai/dsh-session').catch(() => null);
+  const appendRecord = records?.appendPluginRecord;
+  const speedHandle = await step('providers.projection.speed', () => ctx.sessionProjections?.register(codexSpeedProjection));
+  const speedOf = session => speedHandle?.stateOf ? speedHandle.stateOf(session) : ctx.sessionProjections?.stateOf?.(session, codexSpeedProjection.key);
   const sessionDiagnostics = createSessionDiagnostics(folder);
   assignment.sessionDiagnostics = sessionDiagnostics;
   const links = await step('providers.links', () => createLinkStore(folder));
+  // A session's stored events (undefined on a DSH that cannot read them).
+  const historyOf = async (sessionId, signal) => {
+    const services = { controller: ctx.get('sessionController'), query: ctx.get('sessionQuery') };
+    return canReadSessionHistory(services) ? (await readSessionHistory(services, sessionId, signal)).events : undefined;
+  };
   // The cron tools Claude is given in place of its own (providers/cron-tools.mjs): jobs are tasks of Dudu that send their prompt into the conversation that made them. The tasks start after the providers, so they are asked for per call.
   const sessionTools = createSessionTools({
     tasks: () => assignment.tasks,
+    // The conversation's own events, for its `thread_read` tool (T3 Code's t3_thread_read; providers/handoff/thread-read.mjs).
+    history: historyOf,
     question: {
       schema: (agent) => ctx.tools.get('ask_user_question', agent),
       ask: (request) => {
@@ -172,6 +192,9 @@ async function startProviders(ctx, folder, assignment) {
     providers: [claudeProvider, codexProvider, piProvider, ...universalProviders],
     host: {
       sessionTools,
+      serviceTierOf(agent, model) {
+        return agent ? codexServiceTier(speedOf(agent.session), model) : undefined;
+      },
       llm: ctx.llm,
       agents: ctx.agents,
       goals: () => { try { return ctx.get('goals'); } catch { return undefined; } },   // DSH's goal service, when this DSH has it
@@ -187,10 +210,7 @@ async function startProviders(ctx, folder, assignment) {
         return selection?.pending?.provider ?? selection?.lastUsed?.provider
           ?? agent.session.requestHeader?.()?.config?.provider ?? agent.options?.provider;
       },
-      eventsOf: async (sessionId, signal) => {
-        const services = { controller: ctx.get('sessionController'), query: ctx.get('sessionQuery') };
-        return canReadSessionHistory(services) ? (await readSessionHistory(services, sessionId, signal)).events : undefined;
-      },
+      eventsOf: historyOf,
       flushSession: (session) => ctx.sessions.flush(session),
       tokenUsageOf: (session) => ctx.sessionProjections?.stateOf(session, 'tokenUsage')?.totals,
       onLink: links.record,
@@ -221,6 +241,19 @@ async function startProviders(ctx, folder, assignment) {
   const projects = createProjects({ registry: () => ctx.workspaceRegistry });
   assignment.projects = projects;
   assignment.providers = providers;
+  assignment.codexTiers = model => speedHandle && appendRecord
+    ? providers.sources().find(source => source.id === 'codex')?.driver?.serviceTiers(model) ?? [] : [];
+  assignment.codexSpeed = async (args = {}, signal = AbortSignal.timeout(LONG_POLL_MS)) => {
+    const id = typeof args.session === 'string' && /^dsh:(.+)$/su.exec(args.session)?.[1];
+    if (!id || id.startsWith('dudu-assistant-') || !speedHandle || !appendRecord) return { outcome: 'needs_clarification', code: 'invalid_session' };
+    let agent = ctx.agents.get(id);
+    if (!agent) {
+      const resolved = await withAbort(ctx.get('sessionController')?.resolveAgent?.(id), signal);
+      agent = resolved?.agent ?? (resolved?.session ? resolved : null);
+    }
+    const selection = agent?.model?.current?.() ?? (agent?.options?.model ? agent.options : ctx.get('agentDefaultModel')?.currentSelection?.());
+    return sessionSpeed(args, { agent, selection, tiers: assignment.codexTiers(args.model), state: agent && speedOf(agent.session), appendRecord });
+  };
   assignment.nativeSessions = native;
   assignment.sources = providers.sources;
   assignment.release = (sessionId) => providers.release(sessionId); // deep sleep lets go of what the harnesses hold for a session whose turn has ended
@@ -250,7 +283,23 @@ async function startProviders(ctx, folder, assignment) {
     },
   });
   assignment.quota = quota;
+  // DSH's own loop reads the conversation itself, so a switch to it delivers nothing; the switch is still recorded as T3 Code's handoff, for the desktop's line.
+  const nativeHandoffs = createNativeHandoffs({
+    store: contextHandoffs, eventsOf: historyOf,
+    isIssueSession: (id) => Boolean(assignment.issues?.findBySession(`dsh:${id}`)?.issue),
+    selectionOf: (id) => {
+      const agent = ctx.agents.get(id);
+      if (!agent) return null;
+      let projection;
+      try { projection = ctx.sessionProjections?.stateOf(agent.session, 'modelSelection'); } catch { /* older hosts may not have this projection */ }
+      const chosen = projection?.pending ?? projection?.lastUsed;
+      const config = agent.session.requestHeader?.()?.config;
+      const provider = chosen?.provider ?? config?.provider ?? agent.options?.provider;
+      return provider ? { provider, model: chosen?.model ?? config?.model ?? agent.options?.model } : null;
+    },
+  });
   const disposers = [
+    ctx.on('session/event', (session, event) => { void nativeHandoffs.observe(session, event); }, { global: true }),
     ...['state', 'refresh', 'save', 'foreground'].map((action) => registerRoute(ctx, {
       path: `/api/dudu/providers/${action}`, methods: ['POST'], requestBody: 'buffered',
       fetch: (request) => providers.handle(action, request),
@@ -273,6 +322,14 @@ async function startProviders(ctx, folder, assignment) {
       fetch: (request) => projects.handle(action, request),
     })),
     registerRoute(ctx, {
+      path: '/api/dudu/sessions/codex-speed', methods: ['POST'], requestBody: 'buffered',
+      fetch: async request => {
+        const body = await request.json().catch(() => null);
+        const result = await assignment.codexSpeed(body ?? {}, AbortSignal.any([request.signal, AbortSignal.timeout(LONG_POLL_MS)]));
+        return Response.json(result, { headers: { 'cache-control': 'no-store' } });
+      },
+    }),
+    registerRoute(ctx, {
       path: '/api/dudu/sessions/restart', methods: ['POST'], requestBody: 'buffered',
       fetch: async (request) => {
         const body = await request.json().catch(() => null);
@@ -282,6 +339,9 @@ async function startProviders(ctx, folder, assignment) {
     }),
     registerRoute(ctx, { path: '/api/dudu/overview/running', methods: ['POST'], requestBody: 'buffered', fetch: (request) => overview.handle('running', request) }),
     registerRoute(ctx, { path: '/api/dudu/quota/get', methods: ['POST'], requestBody: 'buffered', fetch: (request) => handleQuota(quota, request) }),
+    registerRoute(ctx, { path: '/api/dudu/context-usage/get', methods: ['POST'], requestBody: 'buffered', fetch: (request) => handleContextUsage(contextUsageTracker, request) }),
+    registerRoute(ctx, { path: '/api/dudu/context-handoff/list', methods: ['POST'], requestBody: 'buffered', fetch: (request) => handleContextHandoff(contextHandoffs, request, { models: () => ctx.get('sessionController').modelCatalog() }) }),
+    registerRoute(ctx, { path: '/api/dudu/context-handoff/pending', methods: ['POST'], requestBody: 'buffered', fetch: (request) => handlePendingHandoff(nativeHandoffs.pendingOf, request, { models: () => ctx.get('sessionController').modelCatalog() }) }),
   ];
   return {
     // Start native teardown as soon as plugin disposal begins; other services
@@ -298,6 +358,8 @@ async function startProviders(ctx, folder, assignment) {
       delete assignment.sources;
       delete assignment.release;
       delete assignment.restartSession;
+      delete assignment.codexSpeed;
+      delete assignment.codexTiers;
       delete assignment.hasActiveWork;
       delete assignment.heldRuns;
       delete assignment.links;
@@ -352,6 +414,7 @@ async function startIssues(ctx, folder, assignment = {}) {
   const api = createIssuesApi({
     issues,
     onAssign: (issue, options) => assignment.onAssign?.(issue, options),
+    onSwitch: (issue, agent, selection, meta) => assignment.onSwitch?.(issue, agent, selection, meta),
     onModels: (params) => assignment.issueModels?.(params) ?? { outcome: 'error', code: 'unavailable' },
     onReply: async (issue, text) => assignment.onReply?.(await assignment.loadIssueSession?.(issue) ?? issue, text),
     onResume: async (issue) => assignment.onResume?.(await assignment.loadIssueSession?.(issue) ?? issue),
@@ -434,6 +497,7 @@ async function startAssignment(ctx, folder, assignment) {
   // DSH lists the models of the harnesses the first time it is asked, which takes a moment; the first issue given to an agent need not wait.
   void dsh.models().catch(() => {});
   const agentSessions = createAgentSessions({ dsh });
+  contextHandoffs.open(join(folder, 'context-handoffs.json'));
   const hooks = createAssignment({
     issues: assignment.issues,
     attachmentsOf: (issue, entry, sessionId) => assignment.issueAttachments.promptParts(issue, entry, sessionId, ctx.fileUploads),
@@ -451,7 +515,7 @@ async function startAssignment(ctx, folder, assignment) {
     // What ASSIGN.md allows for this kind of issue; full access when it says nothing (3.3, owner 2026-11-09), and for Claude Code its own default.
     accessOf: (issue) => sessionOptions(assignment.assistant?.memory?.rules?.()?.rules?.['ASSIGN.md'], issue, { home: homedir(), defaultAccess: issue.agent === 'claude' ? null : 'danger-full-access' }),
   });
-  Object.assign(assignment, { sessions: agentSessions, sessionState: hooks.sessionState, sessionHandledAt: hooks.sessionHandledAt, sessionTurnActive: hooks.sessionTurnActive, onAssign: hooks.onAssign, onReply: hooks.onReply, forward: hooks.forward, onResume: hooks.onResume, start: hooks.start, setAccess: hooks.setAccess, closeFor: hooks.closeFor, restore: hooks.restore });
+  Object.assign(assignment, { sessions: agentSessions, sessionState: hooks.sessionState, sessionHandledAt: hooks.sessionHandledAt, sessionTurnActive: hooks.sessionTurnActive, onAssign: hooks.onAssign, onSwitch: hooks.onSwitch, onReply: hooks.onReply, forward: hooks.forward, onResume: hooks.onResume, start: hooks.start, setAccess: hooks.setAccess, closeFor: hooks.closeFor, restore: hooks.restore });
   assignment.rebindSession = async (previousId, sessionId) => {
     const previous = `dsh:${previousId}`;
     const next = `dsh:${sessionId}`;
@@ -1126,6 +1190,10 @@ async function startPhoneControl(ctx, config, dshHome, folder, assignment) {
         agent: (id) => ctx.agents.get(id),
       }),
       questionBridge,
+      codexSpeed: {
+        tiers: model => assignment.codexTiers?.(model) ?? [],
+        set: args => assignment.codexSpeed?.(args),
+      },
       sessionActivity: (id) => assignment.sessionActivity?.(id),
       acknowledgeRead: (id, position, source) => assignment.acknowledgeRead?.(id, position, source),
       sessionSearch: assignment.searchSessions,
@@ -1149,6 +1217,7 @@ async function startPhoneControl(ctx, config, dshHome, folder, assignment) {
       },
       duduPages,
       foreground: { backgroundOnly: (id) => assignment.providers?.backgroundOnly?.(id) === true, onChange: (listener) => assignment.providers?.onForeground?.(listener) },
+      handoffs: contextHandoffs,
       // A message from the phone goes in the way DSH's own composer sends a plain one: queued for a conversation that does not run, as the owner chose (Settings: queue or steer) for one that does.
       // A conversation held open for background work runs for DSH, so with steer the message is taken in at once instead of waiting behind the command (native-submit-mode.mjs).
       submission: createSubmitMode({
@@ -1219,6 +1288,7 @@ export async function apply(ctx, config = {}) {
   const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
   const folder = join(dshHome, 'dudu');
   ctx.effect(() => installSessionHistoryCoalescing(ctx.sessionQuery, ctx.sessions));
+  ctx.effect(() => installPlanCommandScope(ctx));
 
   // How this start goes, in `<folder>/diagnostics/startup.jsonl`: each phase's time, each route when it becomes available, what stops take.
   const startup = createStartupLog(folder, { identity: runtimeIdentity });
@@ -1238,6 +1308,14 @@ export async function apply(ctx, config = {}) {
   const stops = [];
   const stopNames = [];
   const keep = (name, stop) => { stops.push(stop); stopNames.push(name); };
+  const query = ctx.get('sessionQuery');
+  if (typeof query?.readEvent === 'function') keep('desktop-video', registerRoute(ctx, {
+    path: '/api/dudu/desktop-video', methods: ['GET'], requestBody: 'buffered',
+    fetch: createDesktopVideoHandler(async (sessionId, seq, signal) => {
+      const { session, target } = await query.readEvent({ sessionId, seq }, signal);
+      return { cwd: session?.cwd, event: target };
+    }),
+  }));
   const assignment = {};
   // The same requests serve Desktop, native phones and explicit Dudu session
   // operations. Their lifetime does not depend on phone control being available.

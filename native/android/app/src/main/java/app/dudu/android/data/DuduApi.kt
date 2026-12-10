@@ -2,6 +2,8 @@ package app.dudu.android.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
@@ -50,9 +52,10 @@ object AppDeclaration {
      * `board.push`: it reads the board again when the computer says `board.changed` (a turn ended, something was read, an issue changed).
      * `board.latest`: its chat rows are drawn as the plugin sends them, so it may be sent the owner's own last message as a row's preview and time (the newest message of either side).
      * `notifications.events`: it shows a `notification` event as a notification (its background connection, `DuduConnectionService`), where the iPhone is pushed by Apple.
+     * `conversation.handoff`: it draws the agent switch (`handoff` on a `user` entry of the transcript) as one line above the owner's message that carried it.
      * `relay`: it knows the `relay=<hostId>` route of a pairing link and of `ready.relay`, and the text mode of a connection that came through Relay (`ready.textOnly`: no pictures, videos or files).
      */
-    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models", "relay", "relay.images")
+    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images")
     @Volatile var version = ""
     @Volatile var build = ""
     fun json(): JSONObject = JSONObject().put("app", JSONObject().put("platform", "android").put("version", version).put("build", build))
@@ -381,6 +384,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
                 val buffer = ByteArray(64 * 1024)
                 var received = 0L
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     if (retired) throw CancellationException("Computer switched")
                     val count = stream.read(buffer)
                     if (count < 0) break
@@ -392,6 +396,31 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
             }
             type
         }
+    }
+
+    suspend fun videoCover(params: JSONObject): JSONObject? = try {
+        videoRequest("cover", params).first.optJSONObject("poster")
+    } catch (error: ApiFailure) {
+        if (error.code == "UNSUPPORTED") null else throw error
+    }
+
+    suspend fun videoStream(params: JSONObject): android.net.Uri {
+        val (result, origin) = videoRequest("stream", params)
+        val ticket = result.optString("ticket")
+        if (!Regex("[A-Za-z0-9_-]{43}").matches(ticket)) throw ApiFailure("PROTOCOL_ERROR")
+        return android.net.Uri.parse("$origin/api/v1/file/video/stream/$ticket")
+    }
+
+    private suspend fun videoRequest(action: String, params: JSONObject): Pair<JSONObject, String> = withContext(Dispatchers.IO) {
+        requireFullConnection()
+        val origin = endpoint.origin
+        val id = UUID.randomUUID().toString()
+        val envelope = postAt("/api/v1/file/video/$action", params, origin,
+            maxBytes = 768 * 1024, timeoutSeconds = 20, transferId = id)
+        if (retired || origin != endpoint.origin) throw CancellationException("Computer switched")
+        if (envelope.optString("id") != id) throw ApiFailure("PROTOCOL_ERROR")
+        if (!envelope.optBoolean("ok")) throw ApiFailure(envelope.optJSONObject("error")?.optString("code") ?: "UPSTREAM_ERROR")
+        envelope.getJSONObject("result") to origin
     }
 
     suspend fun openPage(page: String, target: String?, sessionId: String?, computerId: String): OpenPage {
@@ -420,7 +449,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
 
     private suspend fun postAt(path: String, body: JSONObject, origin: String = endpoint.origin,
         authenticated: Boolean = true, maxBytes: Long = 24 * 1024 * 1024,
-        timeoutSeconds: Long? = null, allowRetired: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
+        timeoutSeconds: Long? = null, allowRetired: Boolean = false, transferId: String? = null): JSONObject = withContext(Dispatchers.IO) {
         if (retired && !allowRetired) throw CancellationException("Computer switched")
         val trace = Trace()
         val builder = Request.Builder().url("$origin$path")
@@ -429,6 +458,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
             .header("Cache-Control", "no-store")
             .tag(Trace::class.java, trace)
         if (authenticated) builder.header("Authorization", "Bearer ${endpoint.token}")
+        transferId?.let { builder.header("X-Dudu-Request-ID", it) }
         builder.post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
         // A request allowed longer than the connection's read timeout (adding a connector: 120 s) reads for that long; the client shares the same pool.
         val reader = if ((timeoutSeconds ?: 0) > 35) client.newBuilder().readTimeout(timeoutSeconds!!, TimeUnit.SECONDS).build() else client
@@ -452,6 +482,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
             val response = call.await()
             response.use {
                 status = it.code.toLong()
+                if (transferId != null && status == 404L) throw ApiFailure("UNSUPPORTED")
                 val source = it.body?.source() ?: throw ApiFailure("PROTOCOL_ERROR")
                 // Bound decompressed bytes, including a response without Content-Length.
                 val buffer = okio.Buffer()

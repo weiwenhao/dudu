@@ -258,7 +258,7 @@ internal fun rememberAttachmentImage(encoded: String, maxDimension: Int = 1600):
     return bitmap
 }
 
-private suspend fun decodeAttachmentImage(encoded: String, maxDimension: Int = 1600): ImageBitmap? = withContext(Dispatchers.Default) {
+internal suspend fun decodeAttachmentImage(encoded: String, maxDimension: Int = 1600): ImageBitmap? = withContext(Dispatchers.Default) {
     runCatching {
         require(encoded.length <= 24 * 1024 * 1024)
         val bytes = Base64.decode(encoded, Base64.DEFAULT)
@@ -271,12 +271,30 @@ private suspend fun decodeAttachmentImage(encoded: String, maxDimension: Int = 1
     }.getOrNull()
 }
 
+internal val ConversationMediaThumbnailShape = RoundedCornerShape(18.dp)
+
+@Composable
+internal fun Modifier.conversationMediaThumbnailSize(): Modifier =
+    width(minOf(LocalConfiguration.current.screenWidthDp * .385f, 175f).dp)
+        .aspectRatio(.7f)
+
 internal fun conversationMarkdownPicture(sessionId: String, seq: Long?, model: DuduViewModel, waitsForSequence: Boolean = false):
     (@Composable (String, String) -> Unit)? {
     if (seq == null && !waitsForSequence) return null
     return { words, source ->
         key(seq, source) {
-            Attachment(sessionId, json("kind" to "image", "name" to words, "source" to source), seq, model, AttachmentImageStyle.Message)
+            val uri = remember(source) { Uri.parse(source) }
+            val parts = uri.pathSegments
+            if (uri.scheme == "dudu-video" && parts.size == 2 && seq != null) {
+                val state by model.state.collectAsState()
+                val videoSource = parts[0]
+                val attachment = json("id" to "markdown:$seq:$videoSource", "name" to parts[1])
+                ConversationVideoThumbnail(attachment, state.computerId, sessionId, seq,
+                    state.connected && state.session?.let { it.id == sessionId && !it.cached } == true, model,
+                    markdownSource = videoSource)
+            } else {
+                Attachment(sessionId, json("kind" to "image", "name" to words, "source" to source), seq, model, AttachmentImageStyle.Message)
+            }
         }
     }
 }
@@ -346,15 +364,14 @@ fun Attachment(sessionId: String, file: JSONObject, seq: Long?, model: DuduViewM
         }
         val imageModifier = when (imageStyle) {
             AttachmentImageStyle.Inline -> Modifier.fillMaxWidth().heightIn(min = 72.dp, max = 240.dp)
-            // As wide as the iPhone's: 56 % of the screen (its conversation's scroll view), at most 260, whatever holds it.
-            AttachmentImageStyle.Message -> Modifier.width(minOf(LocalConfiguration.current.screenWidthDp * .56f, 260f).dp).aspectRatio(.8f)
+            AttachmentImageStyle.Message -> Modifier.conversationMediaThumbnailSize()
             AttachmentImageStyle.Queue -> Modifier.size(30.dp)
             // Inside a bubble (the pictures of an @ line): the bubble sets the width, 4:5 as a picture sent alone.
             AttachmentImageStyle.Bubble, AttachmentImageStyle.BubbleFirst -> Modifier.fillMaxWidth().aspectRatio(.8f)
         }
         val shape = when (imageStyle) {
             AttachmentImageStyle.Inline -> RoundedCornerShape(12.dp)
-            AttachmentImageStyle.Message -> RoundedCornerShape(18.dp)
+            AttachmentImageStyle.Message -> ConversationMediaThumbnailShape
             AttachmentImageStyle.Queue -> RoundedCornerShape(6.dp)
             // Inset 8 dp in the bubble: the first picture's top corners follow the bubble's (24 - 8), the rest are the inner corners (the iPhone's `GroupAtBubble`).
             AttachmentImageStyle.BubbleFirst -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 10.dp, bottomStart = 10.dp)

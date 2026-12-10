@@ -3939,6 +3939,40 @@
         }
       }
     },
+    "已交接": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已交接"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Context handoff"
+          }
+        }
+      }
+    },
+    "已交接，从 {0} 到 {1}": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已交接，从 {0} 到 {1}"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Context handoff, from {0} to {1}"
+          }
+        }
+      }
+    },
     "已展开": {
       "extractionState": "manual",
       "localizations": {

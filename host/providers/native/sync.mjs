@@ -1,3 +1,4 @@
+import { providerFamily } from '../catalog.mjs';
 import { buildSessionEvents } from './session-events.mjs';
 import { canReadSessionHistory, readSessionHistory } from '../../dsh-session-history.mjs';
 import { IMAGE_MARKER, userContent } from './images.mjs';
@@ -129,10 +130,11 @@ export function nativeUpdates({ events, history, route, sessionId }) {
     ...history.turns.slice(matched + 1),
   ] : history.turns;
   if (!turns.length) return [];
-  const selection = events.findLast((event) => event.type === 'model/selection')?.data;
+  const selection = events.findLast((event) => event.type === 'model/selection' && event.data?.provider && providerFamily(event.data.provider) === route)?.data;
+  const replied = events.findLast((event) => event.type === 'assistant/message' && event.data?.message?.source?.provider && providerFamily(event.data.message.source.provider) === route)?.data?.message?.source;
   const turnOffset = events.reduce((number, event) => Math.max(number, event.data?.turn ?? 0), 0);
   return buildSessionEvents({
-    history: { ...history, turns }, route, sessionId, model: selection?.model ?? history.model ?? 'default',
+    history: { ...history, turns }, route, sessionId, model: selection?.model ?? replied?.model ?? history.model ?? 'default',
     configure: false, reserveHead: !events.some((event) => event.surfaceOp), offset: events.length, turnOffset, after: events.at(-1)?.time ?? 0,
     ...(opened ? { resume: { step: events.reduce((number, event) => event.data?.turn === opened.data.turn ? Math.max(number, event.data.step ?? 0) : number, 0) } } : {}),
   }).events;

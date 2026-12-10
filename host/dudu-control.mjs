@@ -29,6 +29,7 @@ export async function createDuduControl({
   conversationReads,
   fileTransfers,
   questionBridge,
+  codexSpeed,
   sessionActivity,
   acknowledgeRead,
   sessionSearch,
@@ -38,6 +39,8 @@ export async function createDuduControl({
   duduPages,
   // The providers' foreground watch (`backgroundOnly`, `onChange`): a harness turn open only for its background work.
   foreground,
+  // The agent switches of a conversation (`requestHandoff`, `onChange`; providers/handoff/store.mjs), for the strip above the message that carried one.
+  handoffs,
   // How a message from the phone goes in, queued or steered (`modeOf(sessionId)`, native-submit-mode.mjs).
   submission,
   collectorNotifications,
@@ -145,7 +148,7 @@ export async function createDuduControl({
     notifications = await createNativeNotifications({
       folder, devices, source: collectorNotifications, enabled: collectorNotificationsEnabled,
     });
-    bridge = injectedDispatch ? undefined : createNativeBridge({ rpc, pages, navigation, conversationReads, fileTransfers, questionBridge, sessionActivity, acknowledgeRead, sessionSearch, assistantConversation, assistant, board, duduPages, notifications, foreground, submission });
+    bridge = injectedDispatch ? undefined : createNativeBridge({ rpc, pages, navigation, conversationReads, fileTransfers, questionBridge, codexSpeed, sessionActivity, acknowledgeRead, sessionSearch, assistantConversation, assistant, board, duduPages, notifications, foreground, submission, handoffs });
     dispatch = injectedDispatch ?? bridge.dispatch;
     httpPages = typeof pages?.openHttp === 'function'
       ? createWebPageHttp({ pages, pairingStore: devices, duduPages }) : undefined;
@@ -157,6 +160,7 @@ export async function createDuduControl({
       dispatch,
       uploadFile: bridge?.uploadFile,
       openVideo: bridge?.openVideo,
+      prepareVideo: bridge?.prepareVideo,
       onDisconnect: bridge?.closeConnection,
       httpHandler: httpPages?.handle,
       runRequest,

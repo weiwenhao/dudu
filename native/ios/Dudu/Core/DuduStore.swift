@@ -103,6 +103,7 @@ final class DuduStore: ObservableObject {
     @Published var presets: [Choice] = []
     @Published var selectedModelId: String?
     @Published var selectedEffort: String?
+    @Published private(set) var codexSpeed: CodexSpeed?
     @Published var selectedPermissionId: String?
     @Published var selectedPresetId: String?
     @Published private(set) var pendingSessionConfiguration: SessionConfiguration?
@@ -783,6 +784,7 @@ final class DuduStore: ObservableObject {
             planMode = false
             selectedModelId = nil
             selectedEffort = nil
+            codexSpeed = nil
             selectedPermissionId = nil
             selectedPresetId = nil
         }
@@ -911,6 +913,7 @@ final class DuduStore: ObservableObject {
         planMode = false
         selectedModelId = nil
         selectedEffort = nil
+        codexSpeed = nil
         selectedPermissionId = nil
         selectedPresetId = nil
         context = []
@@ -1019,6 +1022,18 @@ final class DuduStore: ObservableObject {
     var usesAgentPresets: Bool {
         (currentProvider?.id ?? selectedSession?.agent?.rawValue ?? "deepseek") == "deepseek"
     }
+    var supportsPlanMode: Bool {
+        guard let session = selectedSession, session.isAssistant != true else { return false }
+        if let model = selectedModelId,
+           let provider = providers.first(where: { $0.modelIds.contains(model) }) {
+            return provider.id == SessionAgent.deepseek.rawValue
+        }
+        let route = selectedModelId?.split(separator: ":", maxSplits: 1).first.map(String.init) ?? session.providerId
+        if SessionAgent.listed.contains(where: { $0.id == route && $0.id != SessionAgent.deepseek.rawValue }) {
+            return false
+        }
+        return session.agent == nil || session.agent == .deepseek
+    }
     var currentProviderModels: [Choice] {
         if isAssistantConversation {
             let ids = Set(providers.filter { $0.id == "deepseek" }.flatMap(\.modelIds))
@@ -1055,6 +1070,10 @@ final class DuduStore: ObservableObject {
             }
             await configure(modelId: provider.defaultModelId)
         }
+    }
+    var currentCodexSpeed: CodexSpeed? {
+        guard !isAssistantConversation, selectedSession?.subagent == nil, codexSpeed?.modelId == selectedModelId else { return nil }
+        return codexSpeed
     }
     var currentEfforts: [Choice] { currentModel?.efforts ?? [] }
     var effectiveEffort: String? { selectedEffort ?? currentModel?.defaultEffort }
@@ -1381,7 +1400,7 @@ final class DuduStore: ObservableObject {
         _ command: SessionCommand, argument: String? = nil, onFailure: ((String) -> Void)? = nil
     ) async -> CommandOutcome? {
         guard let selectedSession else { return nil }
-        guard command != .plan || !isChangingPlanMode else { return nil }
+        guard command != .plan || (supportsPlanMode && !isChangingPlanMode) else { return nil }
         let currentGeneration = generation
         let currentSelection = sessionSelectionGeneration
         let sessionId = selectedSession.id
@@ -1601,7 +1620,11 @@ final class DuduStore: ObservableObject {
         return result
     }
 
-    func downloadConversationVideo(_ parameters: [String: JSONValue], target: DraftTarget) async throws -> URL {
+    private func conversationVideo<Value>(
+        _ parameters: [String: JSONValue], target: DraftTarget,
+        cleanup: (Value) async -> Void = { _ in },
+        request: ([String: JSONValue]) async throws -> Value
+    ) async throws -> Value {
         guard activeComputer?.id == target.computerID, selectedSession?.id == target.sessionID,
               status == .connected else { throw DuduFailure.disconnected }
         // Videos, and their covers, do not go through Relay either; the thumbnail shows its empty tile instead of asking.
@@ -1610,13 +1633,33 @@ final class DuduStore: ObservableObject {
         let selection = sessionSelectionGeneration
         var params = parameters
         params["id"] = .string(target.sessionID)
-        let url = try await client.downloadVideo(params)
+        let result = try await request(params)
         guard requestGeneration == generation, selection == sessionSelectionGeneration,
               activeComputer?.id == target.computerID, selectedSession?.id == target.sessionID else {
-            await VideoPreviewStorage.shared.removeDownload(url)
+            await cleanup(result)
             throw DuduFailure.switchedComputer
         }
-        return url
+        return result
+    }
+
+    func downloadConversationVideo(_ parameters: [String: JSONValue], target: DraftTarget) async throws -> URL {
+        try await conversationVideo(parameters, target: target, cleanup: { await VideoPreviewStorage.shared.removeDownload($0) }) {
+            try await client.downloadVideo($0)
+        }
+    }
+
+    func openConversationVideo(_ parameters: [String: JSONValue], target: DraftTarget) async throws -> URL {
+        try await conversationVideo(parameters, target: target) { try await client.videoStream($0) }
+    }
+
+    func conversationVideoCover(_ parameters: [String: JSONValue], key: ConversationVideoKey) async throws -> PreparedPhotoImage? {
+        let imageKey = ConversationImageKey(target: key.target, attachmentID: "video-cover:\(key.attachmentID)")
+        if let cached = try? await conversationImages.load(imageKey, fullSize: false) { return cached }
+        guard canReadConversation else { throw DuduFailure.disconnected }
+        let payload = try await conversationVideo(parameters, target: key.target) { try await client.videoCover($0) }
+        try Task.checkCancellation()
+        guard let payload else { return nil }
+        return try await conversationImages.store(payload, for: imageKey, fullSize: false)
     }
 
     /// `beforeApply` runs once the page is in hand and before it is worked into the conversation: the history view uses it to wait until it is at rest.
@@ -1741,14 +1784,16 @@ final class DuduStore: ObservableObject {
         modelId: String? = nil,
         permissionId: String? = nil,
         reasoningEffort: String? = nil,
+        speedTier: String? = nil,
         agentPreset: String? = nil,
         onFailure: ((String) -> Void)? = nil
     ) async -> Bool {
         guard let selectedSession, pendingSessionConfiguration == nil else { return false }
-        guard modelId != nil || permissionId != nil || reasoningEffort != nil || agentPreset != nil else { return false }
+        guard modelId != nil || permissionId != nil || reasoningEffort != nil || agentPreset != nil || speedTier != nil else { return false }
         let currentGeneration = generation
         let currentSelection = sessionSelectionGeneration
         let sessionId = selectedSession.id
+        let speedModelId = currentCodexSpeed?.modelId
         let configuration = SessionConfiguration(
             modelId: modelId, permissionId: permissionId, reasoningEffort: reasoningEffort, agentPreset: agentPreset
         )
@@ -1767,7 +1812,14 @@ final class DuduStore: ObservableObject {
         if let reasoningEffort { params["reasoningEffort"] = .string(reasoningEffort) }
         if let agentPreset { params["agentPreset"] = .string(agentPreset) }
         do {
-            _ = try await request("session.configure", params)
+            if let speedTier {
+                guard let speedModelId, let speed = currentCodexSpeed,
+                      speedTier == "standard" || speed.tiers.contains(speedTier) else { return false }
+                _ = try await request("session.codexSpeed", ["id": .string(sessionId),
+                    "modelId": .string(speedModelId), "tier": .string(speedTier)])
+            } else {
+                _ = try await request("session.configure", params)
+            }
             guard currentGeneration == generation,
                   currentSelection == sessionSelectionGeneration,
                   self.selectedSession?.id == sessionId else { return false }
@@ -1777,6 +1829,7 @@ final class DuduStore: ObservableObject {
                 // A new model starts at its own default level.
                 if !preserveEffort { selectedEffort = models.first { $0.id == modelId }?.defaultEffort }
             }
+            if let speedTier, currentCodexSpeed?.modelId == speedModelId { codexSpeed?.tier = speedTier }
             if let reasoningEffort { selectedEffort = reasoningEffort }
             if let permissionId { selectedPermissionId = permissionId }
             if let agentPreset { selectedPresetId = agentPreset }
@@ -2307,6 +2360,7 @@ final class DuduStore: ObservableObject {
         }
         if planMode != detail.planMode { planMode = detail.planMode }
         if selectedModelId != detail.modelId { selectedModelId = detail.modelId }
+        if codexSpeed != detail.codexSpeed { codexSpeed = detail.codexSpeed }
         if selectedEffort != detail.reasoningEffort { selectedEffort = detail.reasoningEffort }
         if selectedPermissionId != detail.permissionId { selectedPermissionId = detail.permissionId }
         if selectedPresetId != detail.agentPreset { selectedPresetId = detail.agentPreset }
@@ -2518,7 +2572,7 @@ final class DuduStore: ObservableObject {
                 session: $0, messages: messages, modelId: selectedModelId, permissionId: selectedPermissionId,
                 context: context, trace: trace, team: team, transcript: transcript, goal: goal, todos: todos,
                 queuedMessages: queuedMessages,
-                planMode: planMode, reasoningEffort: selectedEffort, agentPreset: selectedPresetId
+                planMode: planMode, reasoningEffort: selectedEffort, codexSpeed: codexSpeed, agentPreset: selectedPresetId
             )
         }
     }
@@ -2591,6 +2645,7 @@ final class DuduStore: ObservableObject {
         navigationAvailability = .unknown
         selectedModelId = nil
         selectedEffort = nil
+        codexSpeed = nil
         selectedPermissionId = nil
         selectedPresetId = nil
         workspaces = []

@@ -26,6 +26,9 @@ struct TranscriptRowView: View, Equatable {
                     .padding(.bottom, 4)
                     .accessibilityIdentifier("chat.timestamp.\(row.id)")
             }
+            if case let .user(user) = row, let handoff = user.handoff {
+                HandoffStrip(handoff: handoff)
+            }
             messageRow
         }
     }
@@ -183,7 +186,7 @@ private struct TurnRowView: View {
                 }
             }
             if let answer = row.answer {
-                MessageMarkdown(text: answer, allowsTextSelection: false, sourceSequence: row.answerSeq)
+                MessageMarkdown(text: row.videoMarkdown[row.answerID ?? ""] ?? answer, allowsTextSelection: false, sourceSequence: row.answerSeq)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .messageActions(text: answer, seq: row.answerSeq, seqs: lineSequences)
                     .accessibilityElement(children: .contain)
@@ -223,7 +226,7 @@ private struct TurnRowView: View {
                     } else {
                         // Text the host says is finished is a message already, though it has not recorded it yet (that can be minutes late): Markdown, not the plain streaming text.
                         // Its read receipt waits for what was drawn, as for the streaming text.
-                        MessageMarkdown(text: text, allowsTextSelection: false, sourceSequence: row.messageSequences[id],
+                        MessageMarkdown(text: row.videoMarkdown[id] ?? text, allowsTextSelection: false, sourceSequence: row.messageSequences[id],
                                         waitsForSourceSequence: isLive)
                             .preference(key: RenderedLiveReplies.self, value: isLive ? [id: text] : [:])
                             .messageActions(text: text, seq: row.messageSequences[id])

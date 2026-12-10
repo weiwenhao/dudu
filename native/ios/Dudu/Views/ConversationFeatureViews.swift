@@ -8,6 +8,8 @@ struct ConversationAccess {
     var request: @MainActor (String, [String: JSONValue]) async throws -> JSONValue
     var loadImage: @MainActor (TranscriptAttachment, DraftTarget, Bool) async -> PreparedPhotoImage?
     var downloadVideo: @MainActor ([String: JSONValue]) async throws -> URL = { _ in throw DuduFailure.remote("UNSUPPORTED") }
+    var loadVideoCover: @MainActor ([String: JSONValue], ConversationVideoKey) async throws -> PreparedPhotoImage? = { _, _ in nil }
+    var openVideo: @MainActor ([String: JSONValue]) async throws -> URL = { _ in throw DuduFailure.remote("UNSUPPORTED") }
     /// The connection came through Relay. Video and generic file reads require a direct connection.
     var isTextOnly = false
     var relayImages = false
@@ -318,8 +320,7 @@ struct ConversationDiffContent: View {
                     .frame(minHeight: max(0, viewport.size.height - 32), alignment: .topLeading)
                     .padding(16)
             }
-            .defaultScrollAnchor(.topLeading, for: .initialOffset)
-            .defaultScrollAnchor(.topLeading, for: .alignment)
+            .modifier(LegacyScrollAnchor(anchor: .topLeading, roles: .initialAndAlignment))
             .accessibilityIdentifier("changes.diff")
             .overlay {
                 if loading && diff == nil { DuduLoadingRing() }

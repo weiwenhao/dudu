@@ -212,6 +212,16 @@
           "after": "562a2d3c6e2fff462cf43c95ad9a55f1f3434095a20adc66eddb09c0c6a94f7f"
         }
       }
+    },
+    {
+      "file": "patches/codex-history.patch",
+      "purpose": "Codex history injection (thread/inject_items) for T3 Code-style context handoffs.",
+      "files": {
+        "dist/runtimes/codex/session.js": {
+          "before": "8de4f17ba792738e49787de43753bf47c485caf408062ef9eb725e7a1356dfaa",
+          "after": "63f8ccc64f772153b3682a24f1deac117820ffdb2a3832f7d20dba009fb72744"
+        }
+      }
     }
   ]
 }

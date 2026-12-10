@@ -1133,7 +1133,6 @@ struct DuduRootView: View {
                 DuduLabel(L10n.text("事项"), icon: .plus, ink: 17)
             }
             .accessibilityIdentifier("board.new")
-            Divider()
             Button {
                 dismissKeyboard()
                 showsQuota = true
@@ -1141,7 +1140,6 @@ struct DuduRootView: View {
                 DuduLabel(L10n.text("额度"), icon: .quota, ink: 17)
             }
             .accessibilityIdentifier("board.quota")
-            Divider()
             Button {
                 dismissKeyboard()
                 showsBoardProperties = true

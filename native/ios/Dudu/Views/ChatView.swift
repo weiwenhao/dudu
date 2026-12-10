@@ -337,6 +337,12 @@ struct ChatView: View {
             downloadVideo: { parameters in
                 try await store.downloadConversationVideo(parameters, target: target)
             },
+            loadVideoCover: { parameters, key in
+                try await store.conversationVideoCover(parameters, key: key)
+            },
+            openVideo: { parameters in
+                try await store.openConversationVideo(parameters, target: target)
+            },
             isTextOnly: store.isTextOnly,
             relayImages: store.relayImages
         )
@@ -1238,7 +1244,7 @@ struct ChatView: View {
     private var placeholder: String {
         switch composerIntent {
         case .goal: return L10n.text("输入目标，智能体将持续执行")
-        case .message: return store.planMode ? L10n.text("描述你的任务以生成计划") : L10n.text("发消息")
+        case .message: return store.supportsPlanMode && store.planMode ? L10n.text("描述你的任务以生成计划") : L10n.text("发消息")
         }
     }
 
@@ -1426,7 +1432,7 @@ struct ChatView: View {
         let requestID = attachmentSheetRequest?.id
         let rows = ComposerAttachmentSheet.commandRowCount(
             isTaskRunning: store.selectedSession?.status == "running",
-            hasReasoningLevels: !store.currentEfforts.isEmpty
+            hasReasoningLevels: !store.currentEfforts.isEmpty || store.currentCodexSpeed != nil
         )
         return ComposerAttachmentSheet(
             store: store,
@@ -1452,7 +1458,12 @@ struct ChatView: View {
                     modelRows: store.currentProviderModels.count, effortRows: store.currentEfforts.count,
                     modelGroups: store.currentModelGroups.count
                 )
-                : ComposerAttachmentSheet.Layout.height(commandRows: rows, primaryRows: store.isAssistantConversation ? 0 : 2)
+                : ComposerAttachmentSheet.Layout.height(
+                    commandRows: rows,
+                    primaryRows: ComposerAttachmentSheet.primaryRowCount(
+                        isAssistant: store.isAssistantConversation, supportsPlanMode: store.supportsPlanMode
+                    )
+                )
         )])
         .presentationDragIndicator(.hidden)
         .presentationBackground(ComposerAttachmentSheet.background)
@@ -1549,7 +1560,7 @@ struct ChatView: View {
     }
 
     private func runPlanCommand(argument: String?) {
-        guard !store.isChangingPlanMode else { return }
+        guard store.supportsPlanMode, !store.isChangingPlanMode else { return }
         Task {
             let outcome = await store.runCommand(.plan, argument: argument)
             if outcome?.isError == true { reportCommand(.plan, argument: argument, outcome: outcome) }

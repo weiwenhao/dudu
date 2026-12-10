@@ -178,6 +178,9 @@ export function createAssistantCapabilities({ assistant, assignment, issues, das
   add('sessions/models', object(), 'Read the models and reasoning levels actually available in DSH.', () => assignment.sessionOperations?.models() ?? dsh.models());
   add('sessions/catalog', object(), 'Read the actual configured models, reasoning levels, permission options and agent presets before selecting one.',
     (args) => assignment.sessionOperations?.execute('catalog', args) ?? unavailable());
+  add('sessions/plan-review', object({ session, callId: text, decision: { type: 'string', enum: ['allow', 'deny'] } }, ['session', 'callId', 'decision']),
+    'Accept or dismiss the exact pending plan from sessions/questions, as explicitly directed by the owner. Allow starts executing the plan. Deny returns to the conversation so the owner can request changes.',
+    (args) => assignment.sessionOperations?.execute('plan-review', args) ?? unavailable());
   add('sessions/create', object({ cwd: text, title: text, workspaceTitle: text }, ['cwd']), 'Create a blank DSH conversation in the owner-selected project folder. Does not create an issue or send a message.',
     (args) => dsh.createSession(args));
   for (const [action, parameters] of Object.entries({
@@ -200,6 +203,9 @@ export function createAssistantCapabilities({ assistant, assignment, issues, das
     } }, ['session', 'callId', 'answers']),
   })) add(`sessions/${action}`, parameters, `The conversation interface's ${action} operation. Use the actual session, model, queue item or job id; never infer completion from acceptance.`,
     (args, exec) => assignment.sessionOperations?.execute(action, args, exec) ?? unavailable());
+  add('sessions/codex-speed', object({ session, model: text, tier: { type: 'string', enum: ['standard', 'priority', 'ultrafast'] } }, ['session', 'model']),
+    'Read the current ChatGPT model’s offered speed tiers. Set an offered tier or standard only when requested.',
+    args => assignment.codexSpeed?.(args) ?? unavailable());
   add('sessions/restart', object({ session }, ['session']),
     'Restart the agent process of the conversation the owner named (重启会话): it is closed now and the next message starts a new one that resumes the same conversation. A working agent is left alone (no_op).',
     (args) => assignment.restartSession?.(args) ?? unavailable());

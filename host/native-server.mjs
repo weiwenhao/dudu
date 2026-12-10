@@ -8,6 +8,8 @@ import { pipeline } from 'node:stream/promises';
 import { NATIVE_METHODS } from './native-bridge.mjs';
 import { cleanClient, understands } from './native-client.mjs';
 import { NATIVE_PAGE_METHODS } from './native-pages.mjs';
+import { videoCover } from './native-video-cover.mjs';
+import { videoByteRange } from './native-videos.mjs';
 
 const API = '/api/v1';
 const ROUTES = Object.freeze({
@@ -18,7 +20,11 @@ const ROUTES = Object.freeze({
   request: `${API}/request`,
   upload: `${API}/file/upload`,
   video: `${API}/file/video`,
+  videoCover: `${API}/file/video/cover`,
+  videoStream: `${API}/file/video/stream`,
 });
+const VIDEO_TICKET = /^[A-Za-z0-9_-]{43}$/u;
+const VIDEO_TICKET_IDLE_MS = 10 * 60_000;
 // What one request of the phone may weigh: nine pictures with no limit of their own (owner, 2026-11-17) can be a few tens of megabytes, which the 28 MB that stood here refused.
 const MAX_REQUEST_BYTES = 128 * 1024 * 1024;
 const MAX_PREAUTH_BYTES = 4 * 1024;
@@ -189,6 +195,8 @@ export async function createNativeServer({
   dispatch,
   uploadFile,
   openVideo,
+  prepareVideo,
+  readVideoCover = videoCover,
   onDisconnect,
   httpHandler,
   runRequest = (operation) => operation(),
@@ -206,6 +214,7 @@ export async function createNativeServer({
   }
   const methods = new Set(NATIVE_METHODS);
   const connections = new Map();
+  const videoTickets = new Map();
   let nextConnectionId = 0;
   let closed = false;
 
@@ -213,7 +222,9 @@ export async function createNativeServer({
     if (!connection || connection.closed) return;
     connection.closed = true;
     connection.watchGeneration++;
+    connection.videoWatch.abort();
     for (const transfer of connection.transfers) transfer.abort();
+    dropVideoTickets(connection);
     clearTimeout(connection.idleTimer);
     connection.wakeEvents();
     if (connections.get(connection.deviceId) === connection) connections.delete(connection.deviceId);
@@ -222,6 +233,11 @@ export async function createNativeServer({
     try { await clearWatch?.(); } catch { /* A closing client owns no lasting watch. */ }
     try { await onDisconnect?.(connection); } catch { /* Cleanup must not delay HTTP shutdown. */ }
   };
+
+  function dropVideoTickets(connection) {
+    for (const ticket of connection.videoTickets) videoTickets.delete(ticket);
+    connection.videoTickets.clear();
+  }
 
   const touchConnection = (connection) => {
     connection.touchedAt = Date.now();
@@ -259,6 +275,8 @@ export async function createNativeServer({
       closed: false,
       inFlight: new Set(),
       transfers: new Set(),
+      videoTickets: new Set(),
+      videoWatch: new AbortController(),
       selectedSessionId: undefined,
       watchGeneration: 0,
       clearWatch: undefined,
@@ -331,6 +349,9 @@ export async function createNativeServer({
       },
       beginWatch() {
         const generation = ++connection.watchGeneration;
+        connection.videoWatch.abort();
+        connection.videoWatch = new AbortController();
+        dropVideoTickets(connection);
         const previous = connection.clearWatch;
         connection.clearWatch = undefined;
         if (previous) void Promise.resolve(previous()).catch(() => {});
@@ -348,6 +369,9 @@ export async function createNativeServer({
       },
       async stopWatch() {
         connection.watchGeneration++;
+        connection.videoWatch.abort();
+        connection.videoWatch = new AbortController();
+        dropVideoTickets(connection);
         const cancel = connection.clearWatch;
         connection.clearWatch = undefined;
         await cancel?.();
@@ -367,15 +391,79 @@ export async function createNativeServer({
     return deviceId;
   }
 
+  async function streamVideo(request, response, ticket) {
+    const entry = videoTickets.get(ticket);
+    if (!entry) throw new HTTPError(404, 'NOT_FOUND');
+    const { connection, source, assertCurrent, watchGeneration } = entry;
+    if (connection.closed || connection.watchGeneration !== watchGeneration || entry.expiry <= Date.now()) {
+      videoTickets.delete(ticket);
+      connection.videoTickets.delete(ticket);
+      throw new HTTPError(404, 'NOT_FOUND');
+    }
+    assertCurrent();
+    const range = videoByteRange(request.headers.range, source.bytes);
+    const headers = {
+      'content-type': source.mediaType, 'accept-ranges': 'bytes', 'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; sandbox",
+    };
+    if (!range) {
+      response.writeHead(416, { ...headers, 'content-range': `bytes */${source.bytes}`, 'content-length': '0' });
+      response.end();
+      return;
+    }
+    const partial = request.headers.range !== undefined;
+    headers['content-length'] = String(range.end - range.start + 1);
+    if (partial) headers['content-range'] = `bytes ${range.start}-${range.end}/${source.bytes}`;
+    entry.expiry = Date.now() + VIDEO_TICKET_IDLE_MS;
+    touchConnection(connection);
+    if (request.method === 'HEAD') {
+      response.writeHead(partial ? 206 : 200, headers);
+      response.end();
+      return;
+    }
+    if (connection.transfers.size >= 4) throw new HTTPError(429, 'TOO_MANY_REQUESTS');
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, connection.videoWatch.signal]);
+    const cancel = () => { if (!response.writableFinished) abort.abort(); };
+    response.once('close', cancel);
+    connection.transfers.add(abort);
+    try {
+      response.writeHead(partial ? 206 : 200, headers);
+      const data = (async function* () {
+        for await (const chunk of source.read(range.start, range.end, signal)) {
+          signal.throwIfAborted();
+          assertCurrent();
+          entry.expiry = Date.now() + VIDEO_TICKET_IDLE_MS;
+          touchConnection(connection);
+          yield chunk;
+        }
+      })();
+      await pipeline(Readable.from(data), response, { signal });
+    } finally {
+      response.off('close', cancel);
+      abort.abort();
+      connection.transfers.delete(abort);
+    }
+  }
+
   async function handle(request, response, relay = false) {
     let url;
     try { url = new URL(request.url ?? '/', 'http://dudu.local'); }
     catch { throw new HTTPError(400, 'BAD_REQUEST'); }
-    // Relay only serves native methods. Videos (including ticket streams), files and DSH pages stay on direct connections.
+    // Through Relay only the phone's native API is served: not DSH's pages (`/web/open`, `/ui/`), not a path this plugin does not have.
     if (relay && !url.pathname.startsWith(`${API}/`)) throw new HTTPError(404, 'NOT_FOUND');
-    if (relay && url.pathname.startsWith(`${API}/file/`)) throw new HTTPError(403, 'FORBIDDEN');
     const relayImages = relay && request.headers['x-dudu-relay-mode'] === 'images';
 
+    const streamPrefix = `${ROUTES.videoStream}/`;
+    if (url.pathname.startsWith(streamPrefix)) {
+      if (relay) throw new HTTPError(403, 'FORBIDDEN');
+      const ticket = url.pathname.slice(streamPrefix.length);
+      if (!VIDEO_TICKET.test(ticket) || url.search) throw new HTTPError(404, 'NOT_FOUND');
+      if (!['GET', 'HEAD'].includes(request.method)) throw new HTTPError(405, 'METHOD_NOT_ALLOWED');
+      await streamVideo(request, response, ticket);
+      return;
+    }
 
     if (url.pathname === ROUTES.probe) {
       if (request.method !== 'POST') throw new HTTPError(405, 'METHOD_NOT_ALLOWED');
@@ -454,7 +542,8 @@ export async function createNativeServer({
       return;
     }
 
-    if (url.pathname === ROUTES.upload || url.pathname === ROUTES.video) {
+    if ([ROUTES.upload, ROUTES.video, ROUTES.videoCover, ROUTES.videoStream].includes(url.pathname)) {
+      if (relay) throw new HTTPError(403, 'FORBIDDEN');
       const deviceId = await authenticate(request);
       const connection = connections.get(deviceId);
       if (!connection || connection.closed) throw new HTTPError(409, 'DISCONNECTED');
@@ -494,7 +583,7 @@ export async function createNativeServer({
           })();
           const result = await uploadFile({ id: url.searchParams.get('id'), name: url.searchParams.get('name') }, data, connection, abort.signal);
           reply(response, 200, { id, ok: true, result });
-        } else {
+        } else if (url.pathname === ROUTES.video) {
           if (typeof openVideo !== 'function') throw new HTTPError(400, 'UNSUPPORTED');
           const params = await readJson(request, MAX_PREAUTH_BYTES);
           if (!isRecord(params)) throw new HTTPError(400, 'BAD_REQUEST');
@@ -512,6 +601,33 @@ export async function createNativeServer({
             }
           })();
           await pipeline(Readable.from(data), response, { signal: abort.signal });
+        } else {
+          if (typeof prepareVideo !== 'function') throw new HTTPError(400, 'UNSUPPORTED');
+          const params = await readJson(request, MAX_PREAUTH_BYTES);
+          if (!isRecord(params)) throw new HTTPError(400, 'BAD_REQUEST');
+          const cover = url.pathname === ROUTES.videoCover;
+          const watchGeneration = connection.watchGeneration;
+          const watchSignal = AbortSignal.any([abort.signal, connection.videoWatch.signal]);
+          // The cover job is owned by this request. A playback ticket has its
+          // own lifetime and stays fenced by the watch after this request ends.
+          const { source, assertCurrent } = await prepareVideo(params, connection, cover ? watchSignal : undefined);
+          watchSignal.throwIfAborted();
+          assertCurrent();
+          if (cover) {
+            const poster = await readVideoCover(source, watchSignal);
+            assertCurrent();
+            reply(response, 200, { id, ok: true, result: { poster: poster ?? null } });
+          } else {
+            if (connection.videoTickets.size >= 8) {
+              const oldest = connection.videoTickets.values().next().value;
+              videoTickets.delete(oldest);
+              connection.videoTickets.delete(oldest);
+            }
+            const ticket = randomBytes(32).toString('base64url');
+            videoTickets.set(ticket, { connection, source, assertCurrent, watchGeneration, expiry: Date.now() + VIDEO_TICKET_IDLE_MS });
+            connection.videoTickets.add(ticket);
+            reply(response, 200, { id, ok: true, result: { ticket } });
+          }
         }
       } catch (error) {
         if (response.headersSent) { response.destroy(); return; }

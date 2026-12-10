@@ -1059,7 +1059,7 @@ Desktop 在现有显示选项中配置，标题使用“属性”，入口沿用
 | 看板卡片、列表行拖到别的列（分组） | `@dnd-kit/core` 6.3.1（MIT） | 主人 2026-11-03 要卡片能拖，随后列表行也要能拖。React 里最常用的拖拽库，依赖只有 React；用指针事件，动 6 像素才算拖（点击仍是点击），拖动时的“提起来的卡片”由它的 `DragOverlay` 画，自带自动滚动和 Esc 取消；不用浏览器自带的拖放（拖影不可控，也没有落点反馈）。只用了 `@dnd-kit/core`，没有排序（卡片落在列里的位置由排序规则定）。**一个坑**：列表是虚拟列表，行用 `transform: translateY` 摆位置，而 dnd-kit 量落点时默认去掉 transform，量出来的位置全是错的，指针永远不在任何一组上；要给 `DndContext` 传 `measuring.droppable.measure`，用不去掉 transform 的 `getBoundingClientRect()`。另外它在松手后 50 毫秒内会吞掉点击（测试里要等一下再点）。 |
 | 小组件的扩展 | DSH 的插槽（`dudu.widget`，3.8） | 官方机制，别的插件不用特殊接入；热更新、类型提示都是现成的 |
 | Office 小组件的画面 | `pixi.js` 8.18.1（MIT） | 主人 2026-11-01 定：照搬 marvis-office，它用 PixiJS 8，版本取同一个；不要它的 Vue；用到时才加载 |
-| 手机界面 | 原生 SwiftUI（iOS 18 起） | `native/ios/AGENTS.md` |
+| 手机界面 | 原生 SwiftUI（iOS 17 起） | `native/ios/AGENTS.md` |
 | 实时更新 | 桌面轮询（`usePoll`），手机 HTTP 长轮询 | 不加 WebSocket |
 
 版面库（2026-10-30 查的，打包大小是用 esbuild 打成 ESM、不含 react 量的）：

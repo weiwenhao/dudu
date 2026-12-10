@@ -13,6 +13,8 @@ protocol DuduTransport: Sendable {
     #if !DUDU_APP_EXTENSION
     func uploadFile(_ file: PickedFile, sessionID: String) async throws -> JSONValue
     func downloadVideo(_ parameters: [String: JSONValue]) async throws -> URL
+    func videoCover(_ parameters: [String: JSONValue]) async throws -> ConversationImagePayload?
+    func videoStream(_ parameters: [String: JSONValue]) async throws -> URL
     #endif
     func disconnect() async
     func disconnect(throughGeneration: Int) async
@@ -24,6 +26,8 @@ extension DuduTransport {
     #if !DUDU_APP_EXTENSION
     func uploadFile(_ file: PickedFile, sessionID: String) async throws -> JSONValue { throw DuduFailure.remote("UNSUPPORTED") }
     func downloadVideo(_ parameters: [String: JSONValue]) async throws -> URL { throw DuduFailure.remote("UNSUPPORTED") }
+    func videoCover(_ parameters: [String: JSONValue]) async throws -> ConversationImagePayload? { nil }
+    func videoStream(_ parameters: [String: JSONValue]) async throws -> URL { throw DuduFailure.remote("UNSUPPORTED") }
     #endif
     func resolvedEndpoint() async -> ConnectionEndpoint? { nil }
     func verifyEndpoint(_ endpoint: ConnectionEndpoint) async throws -> ConnectionEndpoint {
@@ -193,7 +197,7 @@ actor DuduHTTPClient: DuduTransport {
     /// `board.wake`: while it is away, the computer may send it a silent push when the board changes, and it reads the board and writes it down before it is opened (`BoardWake`).
     /// `notifications.service`: it has a notification extension (`DuduNotificationService`). The plugin does not branch on it today (a notice carries `mutable-content` and `content-available` both); it tells which phones have the extension.
     /// `relay`: it knows Relay's route (`relay=` in a pairing link, `RelayRoute`), and is told `textOnly` on a connection that came through it and the computer's Relay id (`ready.relay`).
-    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models", "relay", "relay.images"]
+    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images"]
     private static var declaration: Data {
         let info = Bundle.main.infoDictionary ?? [:]
         let app = [
@@ -554,6 +558,55 @@ actor DuduHTTPClient: DuduTransport {
         }
     }
 
+    func videoCover(_ parameters: [String: JSONValue]) async throws -> ConversationImagePayload? {
+        struct Cover: Decodable { let poster: ConversationImagePayload? }
+        do {
+            let (data, _) = try await videoRequest("file/video/cover", parameters)
+            return try decoder.decode(Cover.self, from: data).poster
+        } catch DuduFailure.remote("UNSUPPORTED") {
+            return nil
+        }
+    }
+
+    func videoStream(_ parameters: [String: JSONValue]) async throws -> URL {
+        struct Playback: Decodable { let ticket: String }
+        let (data, url) = try await videoRequest("file/video/stream", parameters)
+        let ticket = try decoder.decode(Playback.self, from: data).ticket
+        guard ticket.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil else {
+            throw DuduFailure.protocolError
+        }
+        return url.appendingPathComponent(ticket)
+    }
+
+    private func videoRequest(_ route: String, _ parameters: [String: JSONValue]) async throws -> (Data, URL) {
+        guard let connection = active else { throw DuduFailure.disconnected }
+        let id = UUID().uuidString.lowercased()
+        var request = try fileRequest(connection.endpoint, route: route, id: id)
+        guard let url = request.url else { throw DuduFailure.invalidLink }
+        request.timeoutInterval = 20
+        request.httpBody = try encoder.encode(parameters)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            let (data, response) = try await session.data(for: request)
+            try Task.checkCancellation()
+            guard let response = response as? HTTPURLResponse else { throw DuduFailure.protocolError }
+            if response.statusCode == 404 { throw DuduFailure.remote("UNSUPPORTED") }
+            guard response.statusCode == 200 else { throw remoteFailure(data: data, status: response.statusCode) }
+            guard data.count <= 768 * 1024,
+                  let envelope = try? decoder.decode(HTTPRPCResponse.self, from: data), envelope.id == id else {
+                throw DuduFailure.protocolError
+            }
+            guard envelope.ok, let result = envelope.result else { throw DuduFailure.remoteCode(envelope.error?.code) }
+            guard active?.generation == connection.generation, latestGeneration == connection.generation else {
+                throw DuduFailure.switchedComputer
+            }
+            return (try encoder.encode(result), url)
+        } catch {
+            try Task.checkCancellation()
+            throw fileTransferFailure(error)
+        }
+    }
+
     func downloadVideo(_ parameters: [String: JSONValue]) async throws -> URL {
         guard let connection = active, connection.generation == latestGeneration else { throw DuduFailure.disconnected }
         let id = UUID().uuidString.lowercased()
@@ -740,7 +793,7 @@ actor DuduHTTPClient: DuduTransport {
     }
 
     private func endpointURL(_ endpoint: ConnectionEndpoint, route: String) -> URL? {
-        guard ["connect", "disconnect", "events", "request", "file/upload", "file/video"].contains(route),
+        guard ["connect", "disconnect", "events", "request", "file/upload", "file/video", "file/video/cover", "file/video/stream"].contains(route),
               var components = URLComponents(url: endpoint.httpURL, resolvingAgainstBaseURL: false),
               components.query == nil, components.fragment == nil,
               components.user == nil, components.password == nil,
