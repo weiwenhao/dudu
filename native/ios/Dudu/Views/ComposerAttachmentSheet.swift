@@ -211,10 +211,13 @@ struct ComposerAttachmentSheet: View {
             VStack(alignment: .leading, spacing: 0) {
                 tileRow
                 if store.isTextOnly {
-                    Text(store.allowsImages ? L10n.text("Relay 连接无法传输视频和文件") : L10n.text("Relay 连接无法传输图片、视频等文件"))
-                        .font(.system(size: 13))
-                        .foregroundStyle(DuduStyle.chatError)
-                        .padding(.top, 8)
+                    HStack(spacing: 6) {
+                        RelayLimitBadge()
+                        Text(store.allowsImages ? L10n.text("Relay 连接无法传输视频和文件") : L10n.text("Relay 连接无法传输图片、视频等文件"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(DuduStyle.chatSecondary)
+                    }
+                    .padding(.top, 8)
                 }
                 // 嘟嘟's own conversation has no goal or plan, so its sheet goes from the tiles straight to the commands.
                 if !store.isAssistantConversation {
@@ -586,6 +589,23 @@ struct ComposerAttachmentSheet: View {
 
     private func selectedName(_ choices: [(id: String, name: String)], _ id: String?) -> String? {
         choices.first { $0.id == id }?.name
+    }
+}
+
+/// The mark before the line that says a Relay connection takes no picture, video or file: an amber circle with the forbidden slash, because it is a limit and not an error (owner, 2026-12-10: the fifth of the drawn proposals,
+/// `.local/designs/relay-add-hint-2026-12-10/`). Drawn in code, as the toast draws its own badges. 15 pt, the slash 10 x 1.6 pt at 45°.
+private struct RelayLimitBadge: View {
+    var body: some View {
+        Circle()
+            .fill(DuduStyle.chatWarning)
+            .frame(width: 15, height: 15)
+            .overlay {
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: 10, height: 1.6)
+                    .rotationEffect(.degrees(45))
+            }
+            .accessibilityHidden(true)
     }
 }
 

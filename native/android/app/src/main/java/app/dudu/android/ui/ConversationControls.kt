@@ -3,6 +3,7 @@
 package app.dudu.android.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
@@ -18,7 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -72,8 +75,11 @@ fun ComposerMenu(session: Session, state: UiState, model: DuduViewModel, dismiss
                 }
             }
             if (state.textOnly) {
-                Text(if (state.allowsImages) w("Relay 连接无法传输视频和文件") else w("Relay 连接无法传输图片、视频等文件"),
-                    Modifier.padding(top = 8.dp), fontSize = 13.sp, color = chatError())
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RelayLimitBadge()
+                    Text(if (state.allowsImages) w("Relay 连接无法传输视频和文件") else w("Relay 连接无法传输图片、视频等文件"),
+                        fontSize = 13.sp, color = chatSecondary())
+                }
             }
             if (!state.isAssistant) {
                 Spacer(Modifier.height(30.5.dp))
@@ -461,4 +467,21 @@ fun QuickCard(card: JSONObject, state: UiState, model: DuduViewModel, actions: A
     }
     }
 }
+
+/**
+ * The mark before the line that says a Relay connection takes no picture, video or file: an amber circle with the forbidden slash, because it is a limit and not an error (owner, 2026-12-10: the fifth of the drawn proposals,
+ * `.local/designs/relay-add-hint-2026-12-10/`). Drawn in code, as the toast draws its own badges, and as the iPhone's `RelayLimitBadge`: 15 dp, the slash from the top left to the bottom right.
+ */
+@Composable
+private fun RelayLimitBadge() {
+    Canvas(Modifier.size(15.dp)) {
+        drawCircle(chatWarningColor)
+        val reach = size.minDimension * 0.2f
+        drawLine(Color.White, Offset(center.x - reach, center.y - reach), Offset(center.x + reach, center.y + reach),
+            strokeWidth = size.minDimension * 0.109f, cap = StrokeCap.Round)
+    }
+}
+
+/** The iPhone's `DuduStyle.chatWarning`. */
+private val chatWarningColor = Color(0xFFF59E0B)
 
