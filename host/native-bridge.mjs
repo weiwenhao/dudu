@@ -8,6 +8,7 @@ import { createNativeSettings, NATIVE_SETTINGS_METHODS } from './native-settings
 import { NATIVE_NOTIFICATION_METHODS } from './native-notifications.mjs';
 import { createNativeFiles } from './native-files.mjs';
 import { understands } from './native-client.mjs';
+import { versionedNavigation } from './native-navigation.mjs';
 import { createNativeSessionActivity, NATIVE_SESSION_ACTIVITY_METHODS } from './native-session-activity.mjs';
 import { sessionChildren } from './dsh-subagents.mjs';
 import { createNativePages, NATIVE_PAGE_METHODS } from './native-pages.mjs';
@@ -54,13 +55,6 @@ const WORKSPACE_CACHE_MS = 5_000;
 const WATCH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PRESET_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const EFFORT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
-
-/** The navigation a phone that came through Relay gets: only the entries a native screen opens (not DSH's web pages, and not 其他设置, whose pages are web), without the web fallback. */
-export function withoutWebEntries(snapshot) {
-  const keep = (list) => (Array.isArray(list) ? list : []).filter((item) => item?.open?.native && item.open.native !== 'dsh-settings')
-    .map((item) => { const { web: _web, ...open } = item.open; return { ...item, open }; });
-  return { ...snapshot, sidebar: keep(snapshot.sidebar), views: keep(snapshot.views), settings: keep(snapshot.settings) };
-}
 
 export const NATIVE_METHODS = Object.freeze([
   'workspace.list',
@@ -2352,7 +2346,7 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
     async closeConnection(connection) {
       await pageBridge.closeConnection(connection);
     },
-    async dispatch(method, params, connection, { watchGeneration, viaRelay = false } = {}) {
+    async dispatch(method, params, connection, { watchGeneration } = {}) {
       if (!NATIVE_METHODS.includes(method)) fail('UNSUPPORTED');
       if (!isRecord(params)) fail('BAD_REQUEST');
       if (NATIVE_PAGE_METHODS.includes(method)) {
@@ -2748,11 +2742,11 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
           };
         }
         case 'navigation.get': {
-          const snapshot = navigation?.get() ?? {
+          const list = navigation?.get() ?? {
             schemaVersion: 1, available: false, updatedAt: 0, sidebar: [], views: [], settings: [],
           };
-          // Through Relay there are no DSH web pages (text mode, docs/relay.md): what opens one is not listed, so the phone does not draw it.
-          return viaRelay ? withoutWebEntries(snapshot) : snapshot;
+          // A phone that declared `navigation.version` keeps the list with the version it came with and sends it back as `known`; any other phone is answered as before (docs/compat-deprecations.md).
+          return understands(connection?.client, 'navigation.version') ? versionedNavigation(list, params.known) : list;
         }
         case 'catalog.get': {
           const [modelsResult, permissionsResult, presetsResult] = await Promise.all([

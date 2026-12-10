@@ -2050,12 +2050,21 @@ final class DuduStore: ObservableObject {
     }
 
     /// The entries DSH shows, from the plugin. A plugin without `navigation.get` leaves the lists empty
-    /// (the app never lists DSH's features itself), and a failed read keeps the last good copy.
+    /// (the app never lists DSH's features itself), and a failed read keeps the last good copy. The version of the list this phone holds goes with the request (`known`): a plugin
+    /// that has the same list still answers `unchanged` and the list is kept, instead of being sent again (the sidebar and the settings ask each time they open). A plugin
+    /// that does not know `navigation.version` ignores `known` and sends the list, as it always did.
     func refreshNavigation() async {
         let currentGeneration = generation
         guard status == .connected else { return }
         do {
-            let value = try await request("navigation.get")
+            let held = navigation.version
+            let value = try await request("navigation.get", held.map { ["known": .string($0)] } ?? [:])
+            if value["unchanged"]?.boolValue == true {
+                // Nothing to apply: what this phone holds is the plugin's list. (If another read replaced the list meanwhile, the answer is for the older version and is dropped.)
+                guard currentGeneration == generation, navigation.version == held else { return }
+                navigationAvailability = navigation.available ? .ready : .waiting
+                return
+            }
             let catalog = try await json.decode(NavigationCatalog.self, from: value)
             guard currentGeneration == generation else { return }
             if navigation != catalog { navigation = catalog }
@@ -2071,12 +2080,6 @@ final class DuduStore: ObservableObject {
 
     /// What the lists show: exactly what DSH reported.
     var activeNavigation: NavigationCatalog { navigation }
-
-    /// Whether DSH's own settings are offered (the drawer's gear and its sheet). They are pages of DSH's web, which a Relay connection does not carry, so the computer lists none over one: with none listed there
-    /// is nothing to open, and an empty card or a "加载设置…" that never ends is not shown. On any other connection a list that has not loaded yet is still offered, as it always was.
-    var offersDSHSettings: Bool {
-        !(isTextOnly && navigation.settings.allSatisfy { $0.group == "dudu" })
-    }
 
     /// Workspaces, as DSH lists them (names, paths and their order).
     func refreshWorkspaces() async {

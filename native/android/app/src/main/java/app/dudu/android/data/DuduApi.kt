@@ -54,8 +54,9 @@ object AppDeclaration {
      * `notifications.events`: it shows a `notification` event as a notification (its background connection, `DuduConnectionService`), where the iPhone is pushed by Apple.
      * `conversation.handoff`: it draws the agent switch (`handoff` on a `user` entry of the transcript) as one line above the owner's message that carried it.
      * `relay`: it knows the `relay=<hostId>` route of a pairing link and of `ready.relay`, and the text mode of a connection that came through Relay (`ready.textOnly`: no pictures, videos or files).
+     * `navigation.version`: it keeps the navigation list with the `version` the plugin gave it and sends that back as `known`, so that a list that did not change is not sent again (`unchanged`).
      */
-    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images")
+    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images", "navigation.version")
     @Volatile var version = ""
     @Volatile var build = ""
     fun json(): JSONObject = JSONObject().put("app", JSONObject().put("platform", "android").put("version", version).put("build", build))

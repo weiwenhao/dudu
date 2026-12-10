@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createDuduControl } from '../host/dudu-control.mjs';
-import { withoutWebEntries } from '../host/native-bridge.mjs';
+import { createNativeBridge } from '../host/native-bridge.mjs';
 import { createNativeServer } from '../host/native-server.mjs';
 import { createPairingStore } from '../host/pairing-devices.mjs';
 
@@ -173,7 +173,7 @@ test('a request through Relay may not weigh more than a megabyte, and switching 
   assert.equal((await post(direct, `${API}/request`, token, { id: randomUUID(), method: 'catalog.get', params: {} })).status, 409, 'the phone that came through Relay is closed');
 });
 
-test('what a phone that came through Relay is shown has no DSH web page in it', () => {
+test('a restricted Relay keeps web destinations in the navigation catalog', async () => {
   const snapshot = {
     schemaVersion: 1, available: true, updatedAt: 1,
     sidebar: [{ id: 'board', open: { native: 'board' } }, { id: 'plugins', open: { web: { page: 'plugins' } } }, { id: 'dudu.tasks', open: { native: 'schedule', target: 'dudu-tasks' } }],
@@ -184,12 +184,8 @@ test('what a phone that came through Relay is shown has no DSH web page in it', 
       { id: 'general', open: { web: { page: 'settings', target: 'general' } } },
     ],
   };
-  assert.deepEqual(withoutWebEntries(snapshot), {
-    schemaVersion: 1, available: true, updatedAt: 1,
-    sidebar: [{ id: 'board', open: { native: 'board' } }, { id: 'dudu.tasks', open: { native: 'schedule', target: 'dudu-tasks' } }],
-    views: [],
-    settings: [{ id: 'dudu.general', open: { native: 'dudu-settings', target: 'general' } }],
-  });
+  const bridge = createNativeBridge({ rpc: { async call() {}, async open() {} }, navigation: { get: () => snapshot } });
+  assert.deepEqual(await bridge.dispatch('navigation.get', {}, {}, { viaRelay: true }), snapshot);
 });
 
 test('a pairing link carries Relay\'s hostId only when it is well formed', async (t) => {

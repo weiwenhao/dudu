@@ -348,10 +348,6 @@ struct DuduRootView: View {
         .onChange(of: store.status) { _, status in
             if status != .connected { pagePool.discardReleasedPages() }
         }
-        // DSH's settings are not offered over Relay: a sheet of them that is open when the phone moves to it closes (it would only be an empty list).
-        .onChange(of: store.offersDSHSettings) { _, offers in
-            if !offers, presentedSheet == .dshSettings { presentedSheet = nil }
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             pagePool.discardReleasedPages()
         }
@@ -541,7 +537,6 @@ struct DuduRootView: View {
             },
             // DSH's own settings (owner, 2026-11-21); 嘟嘟's are the bottom bar's 设置.
             onOpenSettings: {
-                guard store.offersDSHSettings else { return }
                 dismissKeyboard()
                 presentedSheet = .dshSettings
                 DuduLog.record("settings.dsh.open")
@@ -1363,6 +1358,14 @@ struct DuduRootView: View {
         sidebarNavigationRevision &+= 1
         guard target != .unsupported else {
             store.notice = L10n.text("手机端暂不支持「{0}」", "\(item.title)")
+            return
+        }
+        if case .web = target, store.isTextOnly {
+            TopToast.shared.showWebPageUnavailable()
+            return
+        }
+        if target == .dshSettings {
+            presentedSheet = .dshSettings
             return
         }
         if case let .web(page, _) = target, page.needsSession, store.selectedSession == nil {

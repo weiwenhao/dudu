@@ -181,23 +181,4 @@ class RelayTest {
         } finally { client.retire(); server.shutdown() }
     }
 
-    @Test fun aTextOnlyConnectionListsNoEntryThatOpensAPageOfDsh() {
-        val navigation = JSONObject("""{"schemaVersion":1,"available":true,
-          "sidebar":[{"id":"board","title":"Board","open":{"native":"board"}},
-            {"id":"plugins","title":"Plugins","open":{"web":{"page":"plugins"}}},
-            {"id":"dsh","title":"DSH","open":{"native":"dsh-settings"}},
-            {"id":"tasks","title":"Tasks","open":{"native":"schedule","target":"dudu-tasks","web":{"page":"panel"}}}],
-          "views":[{"id":"trace","title":"Trace","open":{"web":{"page":"trace"}}}],
-          "settings":[{"id":"models","title":"Models","open":{"web":{"page":"settings","target":"models"}}},
-            {"id":"general","group":"dudu","title":"General","open":{"native":"dudu-settings","target":"general"}}]}""")
-        assertEquals(listOf("models"), dshSettingsRows(navigation).map { it.getString("id") })
-        val shown = withoutWebEntries(navigation)
-        assertEquals(listOf("board", "tasks"), shown.rows("sidebar").map { it.getString("id") })
-        assertFalse(shown.rows("sidebar").last().getJSONObject("open").has("web"))
-        assertTrue(shown.rows("views").isEmpty())
-        assertEquals(listOf("general"), shown.rows("settings").map { it.getString("id") })
-        // Nothing of DSH's settings is left to offer, and a list that has not come yet is left as it is.
-        assertTrue(dshSettingsRows(shown).isEmpty())
-        assertEquals(0, withoutWebEntries(json()).length())
-    }
 }

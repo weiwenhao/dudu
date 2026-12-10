@@ -86,7 +86,8 @@ Authorization: Dudu-Relay v=1,pub=<公钥 base64url>,ts=<Unix 秒>,id=<16 字节
 **插件那个只听本机的口子**：经 relay 来的请求走它，和 3170 共用原生 API 的处理代码。默认是文字模式：
 - 路径只剩 `/api/v1/`；`/web/open`、`/ui/` 和不认识的路径一律拒绝；请求体上限 1 MB。
 - `POST /api/v1/connect` 的响应带 `textOnly: true`；这个连接（`connection.viaRelay`）之后：RPC `session.attachment`、`session.file`（智能体交付的文件，整个读出来，最大 16 MB）、`assistant.reply.image`（待办里的图片）、`file.upload`、`web.open`、`web.resource`、`web.invoke`、`web.close`、`web.stream.open`、`web.stream.next`、`web.stream.close`，以及 HTTP 的 `/api/v1/file/upload`、`/api/v1/file/video`、`/api/v1/file/video/cover`、`/api/v1/file/video/stream/…`，都回 `FORBIDDEN`（已有的错误码和文字「电脑拒绝了此操作。」，不新增文字）。
-- `navigation.get` 去掉带 `open.web` 的项（DSH 网页入口），App 就不会画出来。
+- `navigation.get` 在所有连接上返回完整导航。手机保留设置齿轮、侧边栏和会话入口；普通 Relay 仅在点击要打开网页的入口时显示顶部胶囊「Relay 模式下无法打开此页面」（主人 2026-12-10 指定，原先是通用的「页面未能打开」），白名单 Relay 照常打开网页。
+- 完整导航约 26 KB（大部分是图标）。声明了 `navigation.version` 的手机带上手里那份的版本号，列表没变时只收到 `{ unchanged: true }`（连外层约 110 字节），不再每次重传（`docs/phone-connection.md`）。
 
 ## relay 对每个请求做什么
 
@@ -198,9 +199,9 @@ Relay 默认走文字模式，对话、事项、列表和设置照常。内网�
 
 **电脑白名单（2026-12-10）**。在 `RELAY_IMAGE_HOSTS` 中填入连接详情或 Desktop 显示的 16 位电脑 ID，也可沿用完整电脑子域名，多个条目用逗号分隔。重启 Relay 后配置生效。登记时服务端从已验证的公钥确认 ID，为白名单电脑返回 `full`。手机按正常连接收发图片、视频和文件，播放视频，打开已授权网页。白名单免除 Relay 的带宽、月配额和通用请求体大小限制。流量按 ID 计量，电脑登记、手机配对、网页会话验证和防刷照常。[运维说明](../relay/README.md#configuration)
 
-iOS 和 Android 的「连接地址」展示电脑同步的内网、公网和 Relay 路线。Relay 行只显示可复制的 ID，复制后显示两秒勾号，当前路线标记「使用中」。普通文字 Relay 下，加号菜单的附件入口变灰，下方红字为「Relay 连接无法传输图片、视频等文件」。点需要下载的图片或视频，使用已有顶部胶囊提示「Relay 模式下无法传输图片」或「Relay 模式下无法传输视频」，左侧为红色错误图标。手机已缓存的内容可以打开。白名单连接使用普通附件菜单。旧服务端若返回 `images`，兼容其照片权限，菜单提示「Relay 连接无法传输视频和文件」。
+iOS 和 Android 的「连接地址」展示电脑同步的内网、公网和 Relay 路线。Relay 行只显示可复制的 ID，复制后显示两秒勾号，当前路线标记「使用中」。普通文字 Relay 下，加号菜单的附件入口变灰，下方一行灰色小字「Relay 连接无法传输图片、视频等文件」，前面是琥珀色斜线圈（15 pt，白色斜线；限制不是出错，所以不用红色；主人 2026-12-10 在五个方案里选了第 5 个，原先是整行红字）。点需要下载的图片或视频，使用已有顶部胶囊提示「Relay 模式下无法传输图片」或「Relay 模式下无法传输视频」，左侧为红色错误图标。手机已缓存的内容可以打开。白名单连接使用普通附件菜单。旧服务端若返回 `images`，兼容其照片权限，菜单提示「Relay 连接无法传输视频和文件」。
 
-已发布的旧 App（含 build 143）忽略配对链接里的 `relay=`。支持 Relay 的手机依次尝试内网、公网和 Relay。连接详情在使用中继时显示「已连接 · Relay」。普通文字连接的 `navigation.get` 会过滤 `open.web` 入口。
+已发布的旧 App（含 build 143）忽略配对链接里的 `relay=`。支持 Relay 的手机依次尝试内网、公网和 Relay。连接详情在使用中继时显示「已连接 · Relay」。
 
 ## 界面（2026-12-09，第四版，先做电脑）
 
@@ -250,7 +251,7 @@ relay/
 
 ## 测试（按项目的精简规则）
 
-- **插件**（`npm test` 里的三个文件，毫秒级，没有真实等待）：`tests/relay-backoff.test.ts`（退避：1、2、4…32 秒，之后 60 秒封顶，抖动只往短的方向，稳定 30 秒后重置）；`tests/relay-client.test.ts`（电脑和 relay 之间的约定：签名的 Upgrade 请求、HTTP/2 反向、只把原生接口转给自己的口子、取消传到电脑、断了按退避重试、被拒绝时仍是「正在连接」；relay 是用 Node 写的假的）；`tests/native-relay-mode.test.ts`（文字模式：口子只服务 `/api/v1/`，媒体和网页方法回 `FORBIDDEN`，`ready` 里的 `textOnly` 和 `relay` 只给声明了 `relay` 的 App，请求体 ≤ 1 MB，关掉 Relay 就关掉经它来的连接，`navigation.get` 不带网页入口，配对链接里的 `relay=`，开关的保存、重启后恢复和界面不显示地址）。
+- **插件**（`npm test` 里的三个文件，毫秒级，没有真实等待）：`tests/relay-backoff.test.ts`（退避：1、2、4…32 秒，之后 60 秒封顶，抖动只往短的方向，稳定 30 秒后重置）；`tests/relay-client.test.ts`（电脑和 relay 之间的约定：签名的 Upgrade 请求、HTTP/2 反向、只把原生接口转给自己的口子、取消传到电脑、断了按退避重试、被拒绝时仍是「正在连接」；relay 是用 Node 写的假的）；`tests/native-relay-mode.test.ts`（文字模式：口子只服务 `/api/v1/`，媒体和网页方法回 `FORBIDDEN`，`ready` 里的 `textOnly` 和 `relay` 只给声明了 `relay` 的 App，请求体 ≤ 1 MB，关掉 Relay 就关掉经它来的连接，`navigation.get` 保留网页入口，配对链接里的 `relay=`，开关的保存、重启后恢复和界面不显示地址）。
 - **relay**（`cd relay && go test -race ./...`，也是 `npm run relay:test`；约 95 个用例，没有睡眠和轮询）：电脑验签、防重放、时钟偏差、注册限额；路径白名单和凭据形状（每一类路径一条，含点段和编码）；`Set-Cookie` 的 `Domain` 剥离和跨电脑隔离；限额、封禁、文字模式；一个端到端（relay 在进程内起，Go 的 HTTP/2 服务端冒充电脑：注册 → 请求 → 长轮询 → 取消 → 掉线）；Go 和 Node 对同一个种子算出同一个 `hostId` 和签名（已知答案，两边都有）。
 - **App**：Android `RelayTest`（7 个）、iPhone `DuduTests/RelayRouteTests`（10 个）：链接解析、路线顺序、编辑地址后路线仍在、不显示地址、`ready` 的新字段。画面不写测试。
 - **联调**（手动，脚本在 `.local/verify/`，不进 git）：`relay-integration.mjs` 用真的插件连真的 Go relay，从探测、配对令牌、`connect` 一直到文字模式的拒绝；`relay-integration-lifecycle.mjs` 空闲 75 秒不重连，杀掉 relay 后 100 毫秒内发现，relay 回来后 2.5 秒内重新连上。

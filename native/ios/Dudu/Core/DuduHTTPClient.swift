@@ -197,7 +197,8 @@ actor DuduHTTPClient: DuduTransport {
     /// `board.wake`: while it is away, the computer may send it a silent push when the board changes, and it reads the board and writes it down before it is opened (`BoardWake`).
     /// `notifications.service`: it has a notification extension (`DuduNotificationService`). The plugin does not branch on it today (a notice carries `mutable-content` and `content-available` both); it tells which phones have the extension.
     /// `relay`: it knows Relay's route (`relay=` in a pairing link, `RelayRoute`), and is told `textOnly` on a connection that came through it and the computer's Relay id (`ready.relay`).
-    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images"]
+    /// `navigation.version`: it keeps the navigation list with the `version` the plugin gave it and sends that back as `known` the next time, so that a list that did not change is not sent again (`unchanged`).
+    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images", "navigation.version"]
     private static var declaration: Data {
         let info = Bundle.main.infoDictionary ?? [:]
         let app = [

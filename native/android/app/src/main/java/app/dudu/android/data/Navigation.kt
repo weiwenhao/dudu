@@ -1,7 +1,6 @@
 package app.dudu.android.data
 
 import app.dudu.android.Route
-import org.json.JSONArray
 import org.json.JSONObject
 
 data class SidebarNavigation(val primary: List<JSONObject>, val additional: List<JSONObject>)
@@ -15,25 +14,20 @@ enum class HomeTab(val routeName: String?) {
 }
 
 /**
- * DSH's own sections of its settings as the plugin lists them, what DSH 设置 shows: not 嘟嘟's own pages (group `dudu`), and not the entry that opens this very list. A connection through Relay
- * lists none (`withoutWebEntries`), and then the entry to the page is not offered.
+ * DSH's own sections of its settings as the plugin lists them, what DSH 设置 shows: not 嘟嘟's own pages (group `dudu`), and not the entry that opens this very list.
  */
 fun dshSettingsRows(navigation: JSONObject): List<JSONObject> = navigation.rows("settings").filter {
     it.optString("group") != "dudu" && it.optJSONObject("open")?.optString("native") !in listOf("dudu-settings", "dsh-settings")
 }
 
 /**
- * The navigation as a connection through Relay lists it, which is what the plugin sends there: no entry that opens a page of DSH (`open.web`), and not DSH's own settings, which are such pages.
- * It is applied to what an earlier connection kept as well, so that a page which cannot be opened is not offered while the new list is still on its way.
+ * What `navigation.get` is asked with: the `version` of the list this app holds (the plugin's `navigation.version`), so that a computer that has the same list answers `unchanged` instead of sending it
+ * again. A list held without a version (an older plugin, or nothing yet) asks for the whole list, as before.
  */
-fun withoutWebEntries(navigation: JSONObject): JSONObject {
-    if (navigation.length() == 0) return navigation
-    fun kept(key: String) = JSONArray(navigation.rows(key).filter {
-        val native = it.optJSONObject("open")?.optString("native").orEmpty()
-        native.isNotEmpty() && native != "dsh-settings"
-    }.map { item -> item.copyJson().apply { optJSONObject("open")?.remove("web") } })
-    return navigation.copyJson().apply { put("sidebar", kept("sidebar")); put("views", kept("views")); put("settings", kept("settings")) }
-}
+fun navigationRequest(held: JSONObject): JSONObject = held.optString("version").takeIf { it.isNotEmpty() }?.let { json("known" to it) } ?: json()
+
+/** The computer holds the list this app already has: its copy, and the one saved for the next start, stay as they are. */
+fun navigationUnchanged(answer: JSONObject): Boolean = answer.optBoolean("unchanged")
 
 /** The registry owns the destinations; the same primary/group contract as the iPhone owns their disclosure. */
 /** The destinations the bottom bar has (看板, 收件箱, 任务): the drawer leaves them out (owner, 2026-11-21: "很多按键的地方都重复了"). */

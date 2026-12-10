@@ -222,6 +222,7 @@ internal val english = mapOf(
     "连接地址" to "Connection addresses",
     "Relay 模式下无法传输图片" to "Images can’t be transferred over Relay.",
     "Relay 模式下无法传输视频" to "Videos can’t be transferred over Relay.",
+    "Relay 模式下无法打开此页面" to "This page can’t be opened over Relay.",
     "Relay 连接无法传输图片、视频等文件" to "Relay can’t transfer images, videos, or other files.",
     "Relay 连接无法传输视频和文件" to "Relay can’t transfer videos or files.",
     "内网地址" to "LAN address",

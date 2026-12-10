@@ -387,8 +387,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                         persistConnectedRoutes(retake, current)
                         if (current != generation) return@launch
                         eventCursor = 0
-                        mutable.update { it.copy(textOnly = retake.textOnly, relayImages = retake.relayImages,
-                            navigation = if (retake.textOnly) withoutWebEntries(it.navigation) else it.navigation) }
+                        mutable.update { it.copy(textOnly = retake.textOnly, relayImages = retake.relayImages) }
                     }
                     catch (error: Exception) { if (error is CancellationException) throw error; DuduLog.failure("connection.retake.fail", error) }
                     if (visible) {
@@ -501,9 +500,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                     else it.copy(panel = null, session = null, conversationTitle = null, message = "", pending = null, route = null,
                         attachments = emptyList(), outbox = emptyList(), navigation = cachedNavigation, catalog = json())
                     kept.copy(initialized = true, computer = name,
-                    // What this connection says of itself; through Relay no page of DSH is opened, so what an earlier connection listed of them is not offered either.
                     textOnly = candidate.textOnly, relayImages = candidate.relayImages,
-                    navigation = if (candidate.textOnly) withoutWebEntries(kept.navigation) else kept.navigation,
                     connected = true, connecting = false, retrying = false, home = cachedHome(it.scope),
                     // Another computer has another board: it opens on 进行中, as the iPhone's `BoardModel.reset` does.
                     scope = if (it.computerId == id) it.scope else Scope.Active,
@@ -610,8 +607,9 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun refreshNavigation(): Boolean {
         val current = generation
         return try {
-            val result = request("navigation.get")
+            val result = request("navigation.get", navigationRequest(mutable.value.navigation))
             if (current != generation) return false
+            if (navigationUnchanged(result)) return true
             mutable.update { it.copy(navigation = result, navigationUnsupported = false) }
             vault.write("navigation-${mutable.value.computerId}-${java.util.Locale.getDefault().language}", result.toString())
             true
@@ -896,12 +894,13 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { request("catalog.get") }.onSuccess { result ->
                 mutable.update { it.copy(catalog = result) }
             }
-            runCatching { request("navigation.get") }.onFailure { error ->
+            runCatching { request("navigation.get", navigationRequest(mutable.value.navigation)) }.onFailure { error ->
                 if (error is CancellationException) throw error
                 // A plugin from before `navigation.get`: the drawer says so instead of listing nothing (the iPhone's `NavigationAvailability.unsupported`).
                 if ((error as? ApiFailure)?.code in listOf("UNSUPPORTED", "METHOD_NOT_ALLOWED")) mutable.update { it.copy(navigationUnsupported = true) }
                 DuduLog.failure("navigation.load.fail", error)
             }.onSuccess { result ->
+                if (navigationUnchanged(result)) return@onSuccess
                 mutable.update { it.copy(navigation = result, navigationUnsupported = false) }
                 // Kept for the next start, so the settings and the drawer list the same entries before the computer answers, as the iPhone's do.
                 vault.write("navigation-${mutable.value.computerId}-${java.util.Locale.getDefault().language}", result.toString())
@@ -1930,8 +1929,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                         if (currentGeneration != generation) break
                         // The computer may have been reached by another route this time, and so says another thing of how: through Relay or not.
                         mutable.update { it.copy(problem = null, computerUnavailable = false,
-                            connectionFailure = null, pairingRequired = false, textOnly = client.textOnly, relayImages = client.relayImages,
-                            navigation = if (client.textOnly) withoutWebEntries(it.navigation) else it.navigation) }
+                            connectionFailure = null, pairingRequired = false, textOnly = client.textOnly, relayImages = client.relayImages) }
                         eventCursor = 0
                         state.value.session?.let { active ->
                             val params = json("id" to active.id, "watchId" to active.watchId, "transcript" to true)

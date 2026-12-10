@@ -2035,6 +2035,23 @@
         }
       }
     },
+    "Relay 模式下无法打开此页面": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay 模式下无法打开此页面"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This page can’t be opened over Relay."
+          }
+        }
+      }
+    },
     "Relay 连接无法传输图片、视频等文件": {
       "extractionState": "manual",
       "localizations": {

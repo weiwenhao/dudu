@@ -139,7 +139,7 @@ fun DuduSidebar(state: UiState, model: DuduViewModel, opened: Boolean, search: (
         }
         LazyColumn(Modifier.weight(1f).padding(top = 12.dp)) {
             items(destinations, key = { "nav:${it.optString("id")}" }) { item ->
-                SidebarDestination(item, sidebarItemSelected(item, page, conversationOpen)) { close(); model.navigateItem(item) }
+                SidebarDestination(item, sidebarItemSelected(item, page, conversationOpen)) { model.navigateItem(item, onOpen = close) }
             }
             if (hint != null) item("nav-hint") {
                 Text(hint, Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 6.dp).testTag("sidebar-navigation-hint"),
@@ -239,14 +239,10 @@ fun DuduSidebar(state: UiState, model: DuduViewModel, opened: Boolean, search: (
                 Spacer(Modifier.width(6.dp))
                 Glyph(R.drawable.ic_chevron_down, size = 12, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            // DSH's own settings (owner, 2026-11-21); 嘟嘟's are the bottom bar's 设置. Through Relay DSH lists no section (no page of it opens there), and then the entry is not offered; a list that
-            // is merely not loaded yet on another connection does not hide it.
-            if (!(state.textOnly && dshSettingsRows(state.navigation).isEmpty())) {
-                Spacer(Modifier.width(8.dp))
-                val dshSettings = Route("navigation", w("DSH 设置"), "settings")
-                IconButton(onClick = { route(dshSettings) }, modifier = Modifier.testTag("nav-settings")) {
-                    Glyph(R.drawable.ic_settings, w("设置"), 22)
-                }
+            Spacer(Modifier.width(8.dp))
+            val dshSettings = Route("navigation", w("DSH 设置"), "settings")
+            IconButton(onClick = { route(dshSettings) }, modifier = Modifier.testTag("nav-settings")) {
+                Glyph(R.drawable.ic_settings, w("设置"), 22)
             }
         }
     }

@@ -316,6 +316,42 @@ test('the phone asks for navigation through the native API and gets an empty ans
   });
 });
 
+test('a phone that declared navigation.version is told the version of the list and is not sent the same list twice; any other phone is answered as before', async () => {
+  const rpc = { async call() { return {}; }, async open() { throw new Error('no streams'); } };
+  let clock = 9;
+  const store = await createNavigationStore({ now: () => clock });
+  await store.ingest(snapshot);
+  const bridge = createNativeBridge({ rpc, navigation: store });
+  const modern = { client: { platform: 'ios', capabilities: ['navigation.version'] } };
+
+  // A phone that declared nothing (App Store build 143) gets the list as it always was: no new field, and `known` changes nothing.
+  const plain = await bridge.dispatch('navigation.get', {}, {});
+  assert.deepEqual(plain, store.get());
+  assert.equal(Object.hasOwn(plain, 'version'), false);
+  assert.deepEqual(await bridge.dispatch('navigation.get', { known: 'whatever' }, { client: { platform: 'ios', capabilities: ['relay'] } }), store.get());
+
+  // The first answer is the whole list with its version; sent back as `known`, the answer is "unchanged" and nothing else.
+  const first = await bridge.dispatch('navigation.get', {}, modern);
+  assert.match(first.version, /^[0-9a-f]{16}$/);
+  const { version, ...list } = first;
+  assert.deepEqual(list, store.get());
+  assert.deepEqual(await bridge.dispatch('navigation.get', { known: version }, modern), { unchanged: true, version });
+
+  // A version the plugin does not have, or a value that is no version, gets the list again.
+  for (const known of ['0000000000000000', 7, null, ['x']]) assert.deepEqual(await bridge.dispatch('navigation.get', { known }, modern), first);
+
+  // What DSH reports changes the version, and so does the language (the titles).
+  clock = 10;
+  await store.ingest({ ...snapshot, sidebar: [...snapshot.sidebar, { id: 'extra', title: '新页面', order: 30 }] });
+  const changed = await bridge.dispatch('navigation.get', { known: version }, modern);
+  assert.notEqual(changed.version, version);
+  assert.equal(changed.unchanged, undefined);
+  assert.ok(changed.sidebar.some((item: { id: string }) => item.id === 'extra'));
+  const english = await withNativeLocale('en', () => bridge.dispatch('navigation.get', { known: changed.version }, modern));
+  assert.notEqual(english.version, changed.version);
+  assert.equal(english.unchanged, undefined);
+});
+
 test('DSH reports its navigation to the plugin, which keeps only a bounded, validated copy', async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'dudu-navigation-control-'));
   const control = await createDuduControl({

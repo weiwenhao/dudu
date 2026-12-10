@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DUDU_ICONS } from './native-navigation-icons.mjs';
@@ -279,6 +279,23 @@ const DUDU_SETTINGS = Object.freeze([
   })),
   Object.freeze({ id: 'dudu.dsh', title: '其他设置', order: -1000 + DUDU_SECTIONS.length, group: 'dudu', icon: DUDU_ICONS.dsh, open: { native: 'dsh-settings' }, source: 'dudu' }),
 ]);
+
+// ---- Version -------------------------------------------------------------------------------------
+
+/**
+ * A short name for exactly what `get()` answers. It is made from the answer itself, not from `updatedAt`: that does not move when a plugin update adds an entry of 嘟嘟's own, or when the
+ * language changes, and the phone must then be sent the new list. The same list in the same language gives the same version.
+ */
+export const navigationVersion = (list) => createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0, 16);
+
+/**
+ * What a phone that declared `navigation.version` is answered: the list with its version or, when the phone says it already holds that version (`known`), only that nothing changed.
+ * The list is 20 to 30 KB on a computer with a few plugins, mostly the icons of the entries, and a phone asks for it each time it connects and each time it opens the sidebar or the settings.
+ */
+export function versionedNavigation(list, known) {
+  const version = navigationVersion(list);
+  return known === version ? { unchanged: true, version } : { ...list, version };
+}
 
 // ---- Store ---------------------------------------------------------------------------------------
 

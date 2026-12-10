@@ -2270,6 +2270,41 @@ final class CoreStoreTests: XCTestCase {
         XCTAssertTrue(store.activeNavigation.views.isEmpty, "Empty stays empty: the app adds nothing.")
     }
 
+    func testNavigationSendsTheVersionItHoldsAndKeepsTheListWhenTheComputerSaysUnchanged() async {
+        func list(_ version: String, _ id: String) -> JSONValue {
+            .object([
+                "schemaVersion": .number(1), "available": .bool(true), "updatedAt": .number(5), "version": .string(version),
+                "sidebar": .array([.object([
+                    "id": .string(id), "title": .string(id), "order": .number(1),
+                    "open": .object(["web": .object(["page": .string("panel"), "target": .string(id)])])
+                ])]),
+                "views": .array([]), "settings": .array([])
+            ])
+        }
+        let transport = StoreTransportFixture()
+        await transport.setNavigation(list("v1", "insight"))
+        let store = DuduStore(repository: StoreComputerFixture(), client: transport)
+        await store.start()
+        XCTAssertEqual(store.activeNavigation.version, "v1")
+
+        // Nothing changed: the computer answers so, and the list the phone holds stays.
+        await transport.setNavigation(.object(["unchanged": .bool(true), "version": .string("v1")]))
+        await store.refreshNavigation()
+        XCTAssertEqual(store.activeNavigation.sidebar.map(\.id), ["insight"])
+        XCTAssertEqual(store.activeNavigation.version, "v1")
+        XCTAssertEqual(store.navigationAvailability, .ready)
+
+        // A new list replaces it, and the version it came with is the one sent next.
+        await transport.setNavigation(list("v2", "plans"))
+        await store.refreshNavigation()
+        XCTAssertEqual(store.activeNavigation.sidebar.map(\.id), ["plans"])
+        await store.refreshNavigation()
+
+        let known = await transport.navigationRequests().map { $0["known"]?.stringValue }
+        XCTAssertNil(known.first ?? nil, "A phone that holds nothing asks for the list.")
+        XCTAssertEqual(Array(known.suffix(3)), ["v1", "v1", "v2"])
+    }
+
     func testRenamingAndDeletingAWorkspaceAndUnarchivingGoThroughThePlugin() async {
         let transport = StoreTransportFixture()
         let store = DuduStore(repository: StoreComputerFixture(), client: transport)
@@ -2455,6 +2490,7 @@ private actor StoreTransportFixture: DuduTransport {
     private var extraListedRows: [JSONValue] = []
     private var createdWorkspaces: [String: String] = [:]
     private var navigationReply: JSONValue?
+    private var navigationParams: [[String: JSONValue]] = []
     private var queues: [String: [JSONValue]] = [:]
     private var historyReplies: [String: JSONValue] = [:]
     private var historyPage: JSONValue?
@@ -2496,6 +2532,7 @@ private actor StoreTransportFixture: DuduTransport {
     func request(_ method: String, params: [String: JSONValue], timeoutSeconds: UInt64) async throws -> JSONValue {
         requestCounts[method, default: 0] += 1
         if method == "session.send" { sendRequests.append(params) }
+        if method == "navigation.get" { navigationParams.append(params) }
         let listedSessions = method == "session.list" ? ["a", "b", "c"].map { summary($0) } + extraListedRows : []
         if ["session.rename", "session.pin", "session.archive"].contains(method) {
             changeRequests.append((method, params))
@@ -2679,6 +2716,7 @@ private actor StoreTransportFixture: DuduTransport {
     func listSession(_ id: String) { extraListedRows.append(summary(id)) }
     func watchID(for id: String) -> String? { watchIDs[id] }
     func setNavigation(_ reply: JSONValue) { navigationReply = reply }
+    func navigationRequests() -> [[String: JSONValue]] { navigationParams }
     /// A conversation that has no message yet, as the host lists it.
     func listBlankSession(_ id: String, workspaceId: String) {
         extraListedRows.append(.object([
