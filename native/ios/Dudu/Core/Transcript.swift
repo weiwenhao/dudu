@@ -64,6 +64,7 @@ struct TranscriptEntry: Codable, Identifiable, Equatable, Sendable {
     var card: QuickCardSlot? = nil
     /// A line of the group chat (the owner's @ message to an issue, its answer, the result of a scheduled task), on the entry of the command that made it (`GroupLine`).
     var group: GroupLineSlot? = nil
+    var fromBoard: Bool? = nil
 }
 
 struct TranscriptTurn: Codable, Equatable, Sendable {
@@ -87,6 +88,8 @@ struct TranscriptLive: Codable, Equatable, Sendable {
     var calls: [TranscriptCall]?
     /// The host says the text is written to its end, though it has not recorded the message yet (it does so late while agents run in the background). Absent from an older host.
     var complete: Bool?
+    var textAppend: String? = nil
+    var reasoningAppend: String? = nil
 }
 
 struct Transcript: Codable, Equatable, Sendable {
@@ -101,6 +104,30 @@ struct Transcript: Codable, Equatable, Sendable {
     var pendingInputs: [QueuedMessage]? = nil
     /// The lines of 嘟嘟's thread that the owner hid, by the sequence number of their event (only in the answer for that conversation): the interface does not show them.
     var hidden: [Double]? = nil
+    var synchronized: Bool? = nil
+    var incremental: Bool? = nil
+    var removed: [String]? = nil
+}
+
+extension Transcript {
+    /// Board messages are visible immediately, but do not extend the contiguous history cursor.
+    static func includingBoardMessages(_ messages: [TranscriptEntry], in history: Self?) -> Self? {
+        guard !messages.isEmpty else { return history }
+        var result = history ?? Self(entries: [], turns: [], live: nil)
+        let ids = Set(result.entries.map(\.id))
+        let hidden = Set(result.hidden ?? [])
+        let missing = messages.filter { entry in
+            !ids.contains(entry.id) && (entry.seq.map { !hidden.contains($0) } ?? true)
+        }
+        guard !missing.isEmpty else { return history }
+        result.entries.append(contentsOf: missing.map { entry in
+            var local = entry
+            local.fromBoard = true
+            return local
+        })
+        result.entries.sort { ($0.seq ?? -1) < ($1.seq ?? -1) }
+        return result
+    }
 }
 
 struct TranscriptToolReference: Codable, Equatable, Sendable {

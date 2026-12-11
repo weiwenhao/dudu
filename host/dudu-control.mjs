@@ -10,7 +10,11 @@ import { connectionAddress, connectionKind, createPairingStore } from './pairing
 import { renderPairingSvg } from './qr.mjs';
 import { createWebPageHttp } from './web-page-http.mjs';
 import { createNativeNotifications } from './native-notifications.mjs';
-import { createBoardChanges } from './native-board-changes.mjs';
+import { createAnswerLog } from './answer-log.mjs';
+import { createBoardChanges, pushesDirectly, pushesThroughRelay, RELAY_BOARD_GAP_MS } from './native-board-changes.mjs';
+import { BOARD_MESSAGES, BOARD_SYNC } from './native-board-sync.mjs';
+import { CONVERSATION_SYNC } from './native-conversation-sync.mjs';
+import { createNativeListUpdates } from './native-list-updates.mjs';
 import { isIntakeSession } from './assistant/home/intake-session.mjs';
 import { createBoardWake } from './native-board-wake.mjs';
 import { createWakeLog } from './wake-log.mjs';
@@ -19,6 +23,7 @@ import { RELAY_SERVER, createRelayClient, readRelaySettings, relayServerUrl, wri
 
 const MAX_ADDRESSES = 32;
 const DEFAULT_PORT = 3170;
+const SESSION_LIST_WRITES = new Set(['session.create', 'session.rename', 'session.archive', 'session.unarchive', 'session.pin', 'workspace.rename', 'workspace.delete']);
 // Room for the shapes of every icon and a few small pictures of the ones the browser had to draw.
 const MAX_NAVIGATION_BYTES = 512 * 1024;
 
@@ -45,6 +50,7 @@ export async function createDuduControl({
   submission,
   collectorNotifications,
   collectorNotificationsEnabled,
+  subscribeInbox,
   runRequest,
   dispatch: injectedDispatch,
   port = DEFAULT_PORT,
@@ -93,10 +99,24 @@ export async function createDuduControl({
   // "The board changed", told to the phones that declared `board.push` as soon as it does, instead of waiting for their next poll (native-board-changes.mjs).
   const boardChanges = createBoardChanges({
     shown: (sessionId) => !isIntakeSession(sessionId),
+    invalidate: () => bridge?.boardSync?.changed(),
     send: (revision) => {
-      server.broadcast?.('board.changed', { revision }, (connection) => understands(connection.client, 'board.push'));
+      bridge?.invalidateSessionRows();
+      server.broadcast?.('board.changed', { revision }, pushesDirectly);
       boardWake.changed();
     },
+  });
+  // The same, in the slower rhythm of the phones that come through Relay (`RELAY_BOARD_GAP_MS`).
+  const relayBoardChanges = createBoardChanges({
+    shown: (sessionId) => !isIntakeSession(sessionId),
+    minGapMs: RELAY_BOARD_GAP_MS,
+    send: (revision) => { server.broadcast?.('board.changed', { revision }, pushesThroughRelay); },
+  });
+  const inboxChanges = createBoardChanges({
+    send: (revision) => server.broadcast?.('inbox.changed', { revision }, (connection) => understands(connection.client, 'lists.push')),
+  });
+  const sessionsChanges = createBoardChanges({
+    send: (revision) => server.broadcast?.('sessions.changed', { revision }, (connection) => understands(connection.client, 'lists.push')),
   });
   // And to a phone that is away, one silent push from Apple that wakes its App for a few seconds to read the board and write it down (native-board-wake.mjs). Only a phone that declared
   // `board.wake` is sent it, so App Store build 143 is sent nothing; what Apple answered, and when, goes to `diagnostics/wake.jsonl`.
@@ -148,8 +168,25 @@ export async function createDuduControl({
     notifications = await createNativeNotifications({
       folder, devices, source: collectorNotifications, enabled: collectorNotificationsEnabled,
     });
-    bridge = injectedDispatch ? undefined : createNativeBridge({ rpc, pages, navigation, conversationReads, fileTransfers, questionBridge, codexSpeed, sessionActivity, acknowledgeRead, sessionSearch, assistantConversation, assistant, board, duduPages, notifications, foreground, submission, handoffs });
-    dispatch = injectedDispatch ?? bridge.dispatch;
+    bridge = injectedDispatch ? undefined : createNativeBridge({
+      rpc, pages, navigation, conversationReads, fileTransfers, questionBridge, codexSpeed, sessionActivity, acknowledgeRead,
+      sessionSearch, assistantConversation, assistant, board, duduPages, notifications, foreground, submission, handoffs,
+      onBoardUpdate: () => server?.wakeBoardPolls?.(),
+    });
+    const read = injectedDispatch ?? bridge.dispatch;
+    const listUpdates = createNativeListUpdates(read);
+    dispatch = async (method, params, connection, context) => {
+      const result = await read(method, params, connection, context);
+      listUpdates.record(connection, method, params, result);
+      if (SESSION_LIST_WRITES.has(method)) {
+        sessionsChanges.changed();
+        if (method === 'session.pin') {
+          boardChanges.changed();
+          relayBoardChanges.changed();
+        }
+      }
+      return result;
+    };
     httpPages = typeof pages?.openHttp === 'function'
       ? createWebPageHttp({ pages, pairingStore: devices, duduPages }) : undefined;
     server = await nativeServerFactory({
@@ -162,12 +199,16 @@ export async function createDuduControl({
       openVideo: bridge?.openVideo,
       prepareVideo: bridge?.prepareVideo,
       onDisconnect: bridge?.closeConnection,
+      prepareEvents: listUpdates.events,
+      readBoardUpdate: bridge?.boardSync?.poll,
       httpHandler: httpPages?.handle,
       runRequest,
       relayInfo,
-      capabilities: bridge ? ['web.pages', ...(httpPages ? ['web.http'] : [])] : [],
+      answerLog: createAnswerLog(folder),
+      capabilities: bridge ? ['web.pages', ...(httpPages ? ['web.http'] : []), 'lists.push', CONVERSATION_SYNC, ...(bridge.boardSync ? [BOARD_SYNC, BOARD_MESSAGES] : [])] : [],
     });
   } catch (error) {
+    bridge?.boardSync?.close();
     await httpPages?.close();
     await notifications?.close();
     await devices.close();
@@ -187,6 +228,7 @@ export async function createDuduControl({
       settings = validate({ name: stored.name ?? hostname(), addresses });
     }
   } catch (error) {
+    bridge?.boardSync?.close();
     await httpPages?.close();
     await notifications.close();
     await server.close();
@@ -203,6 +245,7 @@ export async function createDuduControl({
   if (JSON.stringify(stored) !== JSON.stringify(settings)) {
     try { await persistSettings(settings); }
     catch (error) {
+      bridge?.boardSync?.close();
       await httpPages?.close();
       await notifications.close();
       await server.close();
@@ -298,6 +341,7 @@ export async function createDuduControl({
     })();
   }
 
+  const stopInboxChanges = subscribeInbox?.(inboxChanges.changed);
   return {
     server,
     devices,
@@ -305,8 +349,8 @@ export async function createDuduControl({
     state,
     save,
     setRelay,
-    boardChanged: () => boardChanges.changed(),
-    boardSessionChanged: (id, attention) => boardChanges.sessionChanged(id, attention),
+    boardChanged: () => { boardChanges.changed(); relayBoardChanges.changed(); },
+    boardSessionChanged: (id, attention) => { boardChanges.sessionChanged(id, attention); relayBoardChanges.sessionChanged(id, attention); },
     /** A reply or a question nobody has read: told to the phones that are away, as a notice that also wakes their App (native-board-announce.mjs). */
     announce: (event) => boardWake.announce(event),
     async generate(value) {
@@ -377,7 +421,12 @@ export async function createDuduControl({
       await relaying;
       relayClient.close();
       boardChanges.close();
+      relayBoardChanges.close();
+      sessionsChanges.close();
+      inboxChanges.close();
+      stopInboxChanges?.();
       boardWake.close();
+      bridge?.boardSync?.close();
       stopNotificationEvents();
       try {
         await notifications.close();

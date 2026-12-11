@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,7 +35,12 @@ var bufPool = sync.Pool{New: func() any {
 type respWriter struct {
 	http.ResponseWriter
 	status int
+	rpc    string // the call the computer says it answered (X-Dudu-Rpc), checked, for the log line only
 }
+
+// rpcShape is the shape of the name of a call of the app's own API (session.list, board.list). The computer names the call it answers in X-Dudu-Rpc so that the log can say what the bytes were
+// for; only a name of this shape is taken, so nothing else can ride in the log, and the header is not passed on to the phone.
+var rpcShape = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,47}$`)
 
 func (w *respWriter) WriteHeader(code int) {
 	if w.status == 0 {
@@ -208,9 +214,13 @@ func (h *Handler) finish(hostID, label string, rw *respWriter, f *flow, started 
 	in, out := f.in.Load(), f.out.Load()
 	s.bytesIn.Add(uint64(in))
 	s.bytesOut.Add(uint64(out))
-	// Counts only: never a path, a query, a header, a body, a token or an address.
-	h.log.Info("request", "host", tunnel.HostLabel(hostID), "class", label, "status", status, "in", in, "out", out,
-		"ms", time.Since(started).Milliseconds())
+	// Counts only, and the name of the call when the computer says it (`rpc`, of a fixed shape): never a path, a query, any other header, a body, a token or an address.
+	attrs := []any{"host", tunnel.HostLabel(hostID), "class", label}
+	if rw.rpc != "" {
+		attrs = append(attrs, "rpc", rw.rpc)
+	}
+	attrs = append(attrs, "status", status, "in", in, "out", out, "ms", time.Since(started).Milliseconds())
+	h.log.Info("request", attrs...)
 }
 
 // note401 counts a forwarded request the computer refused for its credential, and bans the source
@@ -418,6 +428,10 @@ func (h *Handler) serveComputer(w http.ResponseWriter, r *http.Request, hostID s
 
 	hdr := rw.Header()
 	copyResponseHeaders(hdr, resp.Header)
+	if name := hdr.Get("X-Dudu-Rpc"); rpcShape.MatchString(name) {
+		rw.rpc = name
+	}
+	hdr.Del("X-Dudu-Rpc")
 	if rt.class == classProbe || rt.class == classTicket {
 		hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	}

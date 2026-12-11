@@ -28,7 +28,8 @@ enum BoardWakeFetch {
 
     /// The computer's answer to `board.list` and the key to keep it under, or nil when this phone does not know the computer. The connection it makes is let go again, whatever happens.
     static func read(
-        computerID: String, repository: any DuduComputerStorage, client: any DuduTransport
+        computerID: String, repository: any DuduComputerStorage, client: any DuduTransport,
+        cached: @Sendable (String) async -> JSONValue? = { _ in nil }
     ) async throws -> Reading? {
         let library = try await repository.load()
         guard let computer = library.computers.first(where: { $0.computerId == computerID }) else { return nil }
@@ -38,15 +39,68 @@ enum BoardWakeFetch {
             onEvent: { _ in }, onDisconnect: {}
         )
         do {
-            let value = try await client.request("board.list", params: [
+            var params: [String: JSONValue] = [
                 "tab": .string("all"), "layout": .string("chat"), "filterData": .bool(true),
-            ], timeoutSeconds: 15)
+            ]
+            let sync = await client.supportsBoardSync()
+            let base = sync ? await cached(computer.id) : nil
+            if sync { params["sync"] = .bool(true); params["syncCursor"] = base?["syncCursor"] }
+            var value = try await client.request("board.list", params: params, timeoutSeconds: 15)
+            if sync, value["conversations"]?.arrayValue == nil {
+                if let base, let merged = merge(value, into: base) {
+                    value = merged
+                } else {
+                    params["syncCursor"] = nil
+                    value = try await client.request("board.list", params: params, timeoutSeconds: 15)
+                }
+            }
             await client.disconnect()
             return Reading(key: computer.id, answer: value)
         } catch {
             await client.disconnect()
             throw error
         }
+    }
+
+    private struct WireRow: Decodable, Identifiable, Sendable {
+        let id: String
+        let value: JSONValue
+
+        init?(value: JSONValue) {
+            guard let id = value["id"]?.stringValue, !id.isEmpty else { return nil }
+            self.id = id
+            self.value = value
+        }
+
+        init(from decoder: Decoder) throws {
+            guard let row = Self(value: try JSONValue(from: decoder)) else { throw DuduFailure.protocolError }
+            self = row
+        }
+    }
+
+    private static func merge(_ update: JSONValue, into base: JSONValue) -> JSONValue? {
+        guard let cursor = base["syncCursor"]?.stringValue,
+              let next = update["syncCursor"]?.stringValue,
+              let previous = base["conversations"]?.arrayValue else { return nil }
+        if update["unchanged"]?.boolValue == true { return next == cursor ? base : nil }
+        guard update["syncBase"]?.stringValue == cursor, next != cursor,
+              var result = update.objectValue, let patches = result.removeValue(forKey: "patches"),
+              let encoded = try? JSONEncoder().encode(patches),
+              let deltas = try? JSONDecoder().decode([ListDelta<WireRow>].self, from: encoded), !deltas.isEmpty else { return nil }
+        var rows = previous.compactMap(WireRow.init(value:))
+        guard rows.count == previous.count else { return nil }
+        for delta in deltas {
+            guard let merged = delta.applied(to: rows, replacing: { previous, next in
+                guard var object = next.value.objectValue, object["messageRead"] != nil, object["messageEntries"] == nil,
+                      next.value["sessionId"] == previous.value["sessionId"] else { return next }
+                object["messageEntries"] = previous.value["messageEntries"]
+                return WireRow(value: .object(object)) ?? next
+            }) else { return nil }
+            rows = merged
+        }
+        result["syncBase"] = nil
+        result["conversations"] = .array(rows.map(\.value))
+        return .object(result)
     }
 
     /// Reads the board and writes it to the shared record. True if the record was written.
@@ -59,7 +113,9 @@ enum BoardWakeFetch {
     ) async -> Bool {
         let started = Date()
         do {
-            guard let reading = try await read(computerID: computerID, repository: repository, client: client) else {
+            guard let reading = try await read(computerID: computerID, repository: repository, client: client, cached: { id in
+                await BoardWakeRecord.read(computerID: id, from: store)?.answer
+            }) else {
                 DuduLog.record("board.wake.skip", state: "unknown_computer")
                 await BoardWakeStatus(at: now(), written: false, failure: "UNKNOWN_COMPUTER", elapsedMs: Date().timeIntervalSince(started) * 1_000).save(to: store)
                 return false

@@ -286,11 +286,12 @@ struct SessionDetail: Codable, Sendable, Equatable {
     var agentPreset: String?
     var canceledRequestIds: [String]
     var readPosition: SessionReadPosition?
+    var conversationCursor: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case session, messages, modelId, permissionId, context, trace, team, approvals
         case transcript, goal, todos, queuedMessages, questions, planMode, reasoningEffort, agentPreset
-        case canceledRequestIds, readPosition, codexSpeed
+        case canceledRequestIds, readPosition, codexSpeed, conversationCursor
     }
 
     init(
@@ -356,6 +357,7 @@ struct SessionDetail: Codable, Sendable, Equatable {
         agentPreset = try container.decodeIfPresent(String.self, forKey: .agentPreset)
         canceledRequestIds = try container.decodeIfPresent([String].self, forKey: .canceledRequestIds) ?? []
         readPosition = try container.decodeIfPresent(SessionReadPosition.self, forKey: .readPosition)
+        conversationCursor = try container.decodeIfPresent(String.self, forKey: .conversationCursor)
     }
 }
 

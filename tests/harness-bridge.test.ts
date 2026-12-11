@@ -84,6 +84,29 @@ test('model switching keeps the full DSH transcript outside native harness conte
   assert.equal(finishOf(await pending).replayState.nativeSessionId, 'native-old');
 });
 
+test('a switch to a model DSH runs itself gets a summary of the finished turns, not a refusal', async () => {
+  let seq = 0;
+  const turn = (n: number, said: string, answered: string) => [
+    { seq: ++seq, type: 'turn/start', data: { turn: n } },
+    { seq: ++seq, type: 'user/message', surfaceOp: 'append', data: { role: 'user', id: `m${n}`, source: { kind: 'user', rpcId: `rpc-${n}` }, content: [{ type: 'text', text: said }] } },
+    { seq: ++seq, type: 'assistant/message', surfaceOp: 'append', data: { turn: n, message: { role: 'assistant', content: [{ type: 'text', text: answered }], source: { kind: 'model', provider: 'fake', model: 'm' } } } },
+    { seq: ++seq, type: 'turn/end', data: { turn: n, reason: { kind: 'completed' } } },
+  ];
+  const events = [{ seq: ++seq, type: 'model/selection', data: { provider: 'fake', model: 'm' } }, ...turn(1, 'Paint a pelican', 'Painted'), ...turn(2, 'Now a goose', 'Done')];
+  const { adapter, driver } = setup(events);
+  const chunks = await collect(adapter.stream({ purpose: 'compaction', sessionId: 's', messages: [], maxTokens: 4000 }));
+  assert.equal(finishOf(chunks).type, 'finish');
+  assert.equal((finishOf(chunks) as any).reason.kind, 'stop');
+  const summary = chunks.find((chunk) => chunk.type === 'text-delta')!.text as string;
+  assert.match(summary, /Paint a pelican/);
+  assert.match(summary, /Now a goose/);
+  assert.equal(driver.started.length, 0, 'the harness is not started to summarize');
+  // Nothing finished yet: still a text, which DSH needs to accept the summary.
+  const bare = setup([]);
+  const empty = await collect(bare.adapter.stream({ purpose: 'compaction', sessionId: 's', messages: [] }));
+  assert.ok((empty.find((chunk) => chunk.type === 'text-delta')!.text as string).length > 0);
+});
+
 test('a request is the opener of a turn, one more step of it, or steering that arrived on the way', () => {
   const fresh = analyzeRequest([user('u1', 'first'), assistant([], { nativeSessionId: 'n1' }), context('c'), user('u2', 'second')], 'fake');
   assert.equal(fresh.continuing, false);

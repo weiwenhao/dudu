@@ -617,8 +617,7 @@ struct ChatView: View {
 
     private func loadEarlierHistory(target: DraftTarget) {
         guard historyRequestID == nil, store.historyLoadTarget != target,
-              store.transcript?.hasMore == true,
-              store.status == .connected, !store.isLoadingSession else { return }
+              store.transcript?.hasMore == true, store.canReadConversation else { return }
         let requestID = UUID()
         historyRequestID = requestID
         followsLatestMessage = false
@@ -896,14 +895,14 @@ struct ChatView: View {
     /// A conversation with nothing in it yet (and the new-task home) shows DSH's hero instead of a blank page.
     private var showsEmptyState: Bool {
         if store.isChoosingWorkspace { return true }
-        return !store.isRestoring && !hasConversationContent && sessionApprovals.isEmpty && !store.isLoadingSession
+        return !store.isAwaitingPreview && !store.isRestoring && !hasConversationContent && sessionApprovals.isEmpty && !store.isLoadingSession
             && store.status == .connected && !(store.selectedSession == nil && store.isLoading)
     }
 
     /// Nothing to show yet because the conversation (or the first one, right after connecting) is on its way.
     private var showsLoadingState: Bool {
         !hasConversationContent && !store.isChoosingWorkspace
-            && (store.status != .connected || store.isRestoring || store.isLoadingSession
+            && (store.isAwaitingPreview || store.status != .connected || store.isRestoring || store.isLoadingSession
                 || (store.selectedSession == nil && store.isLoading))
     }
 

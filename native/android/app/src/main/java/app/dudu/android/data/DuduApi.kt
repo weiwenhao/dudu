@@ -55,8 +55,12 @@ object AppDeclaration {
      * `conversation.handoff`: it draws the agent switch (`handoff` on a `user` entry of the transcript) as one line above the owner's message that carried it.
      * `relay`: it knows the `relay=<hostId>` route of a pairing link and of `ready.relay`, and the text mode of a connection that came through Relay (`ready.textOnly`: no pictures, videos or files).
      * `navigation.version`: it keeps the navigation list with the `version` the plugin gave it and sends that back as `known`, so that a list that did not change is not sent again (`unchanged`).
+     * `board.version`: the same for the board (`board.list`): the version of the board it holds goes back as `known`, and a board that did not change is answered `unchanged`.
+     * `sessions.archived`, `sessions.delta`, `board.delta`, `inbox.version`, `lists.push`: fetch archived sessions when requested and apply the computer's list changes to the cached version.
+     * `board.sync`: use the board's change cursor with a computer that advertises it in ready.
      */
-    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images", "navigation.version")
+    val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images", "navigation.version", "board.version", "sessions.version",
+        "sessions.archived", "sessions.delta", "board.delta", "inbox.version", "lists.push", "board.sync", "board.messages", "conversation.sync", "catalog.version")
     @Volatile var version = ""
     @Volatile var build = ""
     fun json(): JSONObject = JSONObject().put("app", JSONObject().put("platform", "android").put("version", version).put("build", build))
@@ -74,6 +78,11 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
     @Volatile private var facts = ConnectionFacts()
     val textOnly: Boolean get() = facts.textOnly
     val relayImages: Boolean get() = facts.relayImages
+    @Volatile var supportsListUpdates = false
+        private set
+    @Volatile var supportsBoardSync = false
+        private set
+    @Volatile private var offeredBoardCursor: String? = null
 
     /** A request that a text-only connection must not make is refused here, before it is sent: the computer would refuse it too (`FORBIDDEN`), and Relay would. */
     private fun requireFullConnection() { if (textOnly) throw ApiFailure("FORBIDDEN") }
@@ -205,6 +214,10 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
             candidate.identified(computer.getString("id"), ready.nullableString("deviceId"), routes, facts.relayHostId, facts.relayEnabled)
         } catch (_: Exception) { throw ApiFailure("PROTOCOL_ERROR") }
         this.facts = facts
+        val capabilities = ready.optJSONArray("capabilities")?.strings().orEmpty()
+        supportsListUpdates = "lists.push" in capabilities
+        supportsBoardSync = "board.sync" in capabilities
+        offeredBoardCursor = null
         return computer
     }
 
@@ -248,6 +261,13 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
 
     /** `timeoutSeconds` bounds the whole request (the iPhone's `timeoutSeconds`); without it a request waits as long as the connection's own read timeout lets it. */
     suspend fun requestValue(method: String, params: JSONObject = JSONObject(), timeoutSeconds: Long? = null): Any {
+        return when (method) {
+            "session.list" -> sessionList(params.optBoolean("archived"), timeoutSeconds).getJSONArray("sessions")
+            else -> fetchValue(method, params, timeoutSeconds)
+        }
+    }
+
+    private suspend fun fetchValue(method: String, params: JSONObject, timeoutSeconds: Long? = null): Any {
         if (facts.let { it.textOnly && TextMode.refuses(method, params, it.relayImages) }) throw ApiFailure("FORBIDDEN")
         val id = UUID.randomUUID().toString()
         val body = json("id" to id, "method" to method, "params" to params)
@@ -275,11 +295,52 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
         return result
     }
 
+    private val activeSessions = CachedNativeList("sessions")
+    private val archivedSessions = CachedNativeList("sessions")
+    private val board = CachedNativeList("conversations")
+    private val inbox = mapOf("todo" to CachedNativeList("items"), "done" to CachedNativeList("items"))
+
+    fun restoreLists(boardData: JSONObject?, sidebar: JSONObject, inboxData: JSONObject) {
+        restoreBoard(boardData)
+        activeSessions.restore(sidebar.optJSONObject("active"))
+        archivedSessions.restore(sidebar.optJSONObject("archive"))
+        inbox.forEach { (tab, list) -> list.restore(inboxData.optJSONObject(tab)) }
+    }
+
+    fun restoreBoard(value: JSONObject?) {
+        board.restore(value)
+        offeredBoardCursor = null
+    }
+
+    fun hasBoardCursor(): Boolean = board.cursor() != null
+    fun needsBoardRead(): Boolean = !supportsBoardSync || !hasBoardCursor() || offeredBoardCursor != null
+
+    suspend fun sessionList(archived: Boolean = false, timeoutSeconds: Long? = null): JSONObject {
+        val list = if (archived) archivedSessions else activeSessions
+        return list.read { known ->
+            when (val result = fetchValue("session.list", json("archived" to archived, "known" to known), timeoutSeconds)) {
+                is JSONObject -> result
+                is JSONArray -> json("sessions" to result)
+                else -> throw ApiFailure("PROTOCOL_ERROR")
+            }
+        }
+    }
+
+    suspend fun applySessions(update: JSONObject) = activeSessions.apply(update)
+
+    suspend fun inboxPage(params: JSONObject): JSONObject {
+        val page = inbox[params.optString("tab", "todo")]
+        if (page == null || params.has("cursor") || params.has("connector")) return request("inbox.list", params)
+        return page.read { known -> request("inbox.list", params.copyJson().put("known", known)) }
+    }
+
+    suspend fun applyInbox(tab: String, update: JSONObject) = inbox[tab]?.apply(update)
+
     private val replayableWrites = setOf("session.send")
 
     private val repeatableReads = setOf(
         "board.list", "catalog.get", "navigation.get", "plugins.list", "quota.get",
-        "workspace.list", "session.list", "session.search", "session.page", "session.tool",
+        "workspace.list", "session.list", "session.summary", "session.search", "session.page", "session.tool",
         "session.team", "session.jobs", "session.job.output", "session.changes", "session.diff",
         "files.list", "files.read", "issue.get", "issue.options", "issue.models", "issue.parents", "issue.pick",
         "inbox.list", "inbox.get", "tasks.list", "tasks.get", "tasks.options", "tasks.history",
@@ -292,9 +353,26 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
     suspend fun array(method: String, params: JSONObject = JSONObject()): JSONArray =
         requestValue(method, params) as? JSONArray ?: throw ApiFailure("PROTOCOL_ERROR")
 
-    suspend fun home(): Pair<Home, String> {
-        val result = request("board.list", json("tab" to Scope.All.wire, "layout" to "chat", "filterData" to true))
-        return withContext(Dispatchers.Default) { Home.parse(result, Scope.All) to result.toString() }
+    private data class DecodedBoard(val source: JSONObject, val value: Pair<Home, String>)
+    @Volatile private var decodedBoard: DecodedBoard? = null
+
+    suspend fun home(update: JSONObject? = null): Pair<Home, String> {
+        val sync = supportsBoardSync
+        val key = if (sync) "syncCursor" else "version"
+        return try {
+            board.resolve(update, key, fetch = { known ->
+                val params = json("tab" to Scope.All.wire, "layout" to "chat", "filterData" to true)
+                if (sync) params.put("sync", true).put("syncCursor", known) else params.put("known", known)
+                request("board.list", params)
+            }) { raw ->
+                val cached = decodedBoard?.takeIf { it.source === raw }
+                cached?.value ?: withContext(Dispatchers.Default) {
+                    Home.parse(raw, Scope.All) to raw.toString()
+                }.also { decodedBoard = DecodedBoard(raw, it) }
+            }
+        } finally {
+            offeredBoardCursor = null
+        }
     }
 
     suspend fun options(): Options {
@@ -311,11 +389,21 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
         )
     }
 
-    suspend fun events(cursor: Long): JSONObject =
-        post("events", json("cursor" to cursor, "waitMs" to 25000))
+    suspend fun events(cursor: Long, conversationCursor: String? = null): JSONObject {
+        val boardCursor = if (supportsBoardSync) board.cursor()?.takeUnless { it == offeredBoardCursor } else null
+        val params = json("cursor" to cursor, "waitMs" to 25000)
+        if (boardCursor != null) params.put("boardCursor", boardCursor)
+        if (conversationCursor != null) params.put("conversationCursor", conversationCursor)
+        val result = post("events", params)
+        if (boardCursor != null && boardCursor == board.cursor() && result.has("board")) offeredBoardCursor = boardCursor
+        return result
+    }
 
     suspend fun disconnect() {
         facts = ConnectionFacts()
+        supportsListUpdates = false
+        supportsBoardSync = false
+        offeredBoardCursor = null
         postAt("/api/v1/disconnect", JSONObject(), timeoutSeconds = 2, allowRetired = true)
     }
 

@@ -250,7 +250,7 @@ fun ModelControls(session: Session, state: UiState, model: DuduViewModel, dismis
     val actions = rememberActions()
     DisposableEffect(actions.busy) { onBusyChange(actions.busy); onDispose { onBusyChange(false) } }
     var catalog by remember { mutableStateOf(state.catalog) }
-    LaunchedEffect(actions.revision) { actions.run { catalog = model.request("catalog.get") } }
+    LaunchedEffect(actions.revision) { actions.run { catalog = model.catalog() } }
     val raw = session.raw
     val agent = raw.optJSONObject("session")?.nullableString("agent")
     val models = conversationModels(catalog, agent, state.isAssistant)

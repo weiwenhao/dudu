@@ -158,6 +158,22 @@ App 打开时先恢复上次查看的会话和本地草稿，再在后台同步�
 电脑上的列表没变，只回 `{ unchanged: true, version }`，手机继续用手里的；变了才回完整列表和新的版本号（`version`）。版本号是插件按整份回答的内容算的 16 位十六进制，
 所以列表、标题、图标、语言或插件自己加的入口变了，它都会变。没声明的手机（App Store 143 等）每次仍收到完整列表，没有 `version`。
 
+**看板、会话列表和收件箱**。iOS 和 Android 按电脑保留导航、看板、会话列表和已经读过的收件箱首页。重开 App 先显示缓存，接通后拿缓存版本 `known` 跟电脑核对。没变只回 `{ unchanged: true, version }`。有变化且电脑还能认出这个版本时，返回变更行、被移除的 ID 和新版本。基线过期时返回完整列表。
+
+`sessions.archived` 把默认会话列表和归档列表分开。侧边栏在显示归档时按需核对归档版本。定时任务的关联会话和运行记录用 `session.summary` 按 ID 读取单条会话。旧插件仍可从原来的会话列表解析关联会话。
+
+声明 `lists.push` 的手机在现有 `/api/v1/events` 长轮询里接收变更。`board.changed` 可以带看板和活动会话的增量，`sessions.changed` 带活动会话的增量，`inbox.changed` 带已经读取过的待处理和已处理首页的增量。基线匹配时手机直接应用。错过事件、基线不匹配或变更超过 16 KB 时，手机带版本补拉。收件箱后续分页继续按游标读取。旧 App 收到原来的列表格式和 `board.changed` 通知，新 App 遇到旧插件时继续按旧格式读取。
+
+**看板游标**。App 在 `/api/v1/connect` 声明 `board.sync`，插件在 `ready.capabilities` 确认。`board.list { tab: 'all', layout: 'chat', filterData: true, sync: true }` 返回首页列表和 `syncCursor`。App 按电脑一起保存列表和游标，重开先显示缓存。显式刷新和后台唤醒可用同一请求带 `syncCursor` 补变化。首次进入首页读取看板、导航和 `inbox.list { tab: 'todo', summary: true }` 的计数，侧栏会话和收件箱记录按需读取。恢复已打开的会话时继续恢复它的监听。
+
+实时同步在 `/api/v1/events` 增加 `boardCursor`，沿用原有 `cursor` 接收会话和通知。响应中的 `board` 带 `syncBase`、`syncCursor`、按顺序应用的 `patches` 和批次结束时的看板元数据。每个补丁只列出变更行、移除的 ID 和排序位置。手机应用后才推进看板游标。电脑为每种看板展示保存一份当前列表和最多 256 批内存变更记录（至多 1 MiB）。重连可续读。游标过期、插件重启或展示语言变化时，长轮询回 `board.reset`，手机取一次新快照。双方均支持时启用；其余组合走原来的 API v1 看板和收件箱协议。
+
+**会话正文同步**。双方协商 `conversation.sync` 后，看板预览携带对应消息的位置。打开会话时 `session.watch` 按这个位置取得最近的窗口，重连用已保存的 `throughSeq` 补消息，往上滚动时 `session.page` 从 `beforeSeq` 读取旧历史。历史页和实时变更都按消息 ID 合并。
+
+同时协商 `board.messages` 时，新消息的可展示记录和已读位置随同一次看板更新落在手机缓存。列表从该消息取预览和时间，并用已读位置计算红点。打开会话可以直接使用这条本地消息，监听随后合并完整正文和所属轮次，提前显示的消息不会推进会话历史游标。旧的已读会话首次同步只带摘要。置顶和已读变更沿用已经收到的消息记录。
+
+打开的会话在 `/api/v1/events` 带 `conversationCursor`，应用变更后才确认。插件可重发未确认的批次。若最新窗口与已保存内容断开，手机使用新的窗口和分页边界。会话里的工具行保留名称、单行描述和详情定位信息。点开工具行后，手机通过 `session.tool` 分页读取这一次调用的输入和输出。已发布的旧 App 仍使用原有响应。
+
 每一项带一个 `open` 描述，由插件决定怎么打开：App 有自己的 SwiftUI 页面就直接进入
 （对话、自动化任务），没有就打开 DSH 对应页面的 WebView（`plugins`、`trace`、
 `context`、`team`，以及其他插件新增内容用的 `panel`、`view`）。DSH 的 id 到页面的对应关系
@@ -254,6 +270,19 @@ TestFlight、App Store 或适用的设备签名；本项目不包含商店发布
 记录生命周期、点击、会话切换、键盘、语音状态、连接状态与请求耗时。
 日志轮转保存在本机，不记录配对密钥、聊天正文、语音正文或照片内容。
 覆盖安装保留已有诊断目录。
+
+Desktop 的 `~/.dsh/dudu/diagnostics/traffic.jsonl` 每分钟按直连或 Relay、接口和响应类型汇总已完成的原生 RPC 与事件轮询。
+`requestBytes` 是手机发来的 HTTP 请求体字节数，`responseBytes` 是 Desktop 发出的响应体字节数，包含压缩后的实际大小。`count` 和 `maxResponseBytes` 分别是次数和单次最大响应体大小。
+`events` 会标出空轮询、普通事件批次、看板增量及游标重置。同一响应若带着看板增量和其他事件，整个响应计入一次看板增量。
+`direct` 包括局域网和自有公网地址，手机的 `http.route.selected` 可确认用的是哪一种。计量限于 `/api/v1/request` 和 `/api/v1/events` 的 HTTP 正文，日志只保留固定的接口名、类型、时间和计数。
+`answers.jsonl` 继续逐条保留 20 KiB 起的大 RPC 响应摘要，便于查找单次流量峰值。
+
+请求失败时，日志的 `state` 除了 `url.-1004` 这样的系统错误码，还带系统记下的最底层错误：`url.-1004.posix.61` 是连接被拒绝，`posix.65` 是没有到主机的路由，`posix.51` 是网络不可达，`osstatus.-9806` 是 TLS 失败。
+路线探测失败（`http.probe.*.fail`）另记耗时：几毫秒说明是手机本机没有路由，一个网络往返的时间说明是路上被拒绝。
+`network.path.detail` 记当前网络路径能承载什么：`sat`、`unsat` 或 `req`，未满足时带原因（`cellden`、`wifiden`、`landen`），以及 `v4`、`v6`、`dns`、`exp`（按流量计费，如蜂窝网络）、`con`（低数据模式）。
+这些都只记数字和标志，不记地址、主机名或错误文字（2026-12-10，为查手机在蜂窝网络下连不上 Relay 而加）。
+侧边栏的 DSH 入口（插件、插件市场等）来自电脑的 `navigation.get`：`navigation.applied` 记收到一份新列表，`navigation.kept` 记电脑回「没变化」而保留手里的，`navigation.dropped` 记答案到时已经过期被丢掉，三者都带入口数量；`sidebar.entries` 记侧边栏每次入口数量变化时手里有几个、其中几个是要画出来的，以及列表的状态（`ready`、`waiting`、`unknown`、`unsupported`）。
+这几条是为 2026-12-10 手机侧边栏缺了这些入口而加的：日志里看得到是没有拿到列表，还是拿到了没有画出来。
 
 ```sh
 npm run logs:pull -- --device YOUR_COREDEVICE_ID

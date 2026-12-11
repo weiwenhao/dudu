@@ -1967,6 +1967,23 @@
         }
       }
     },
+    "本月 Relay 流量已用完": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本月 Relay 流量已用完"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This month’s Relay traffic is used up."
+          }
+        }
+      }
+    },
     "配置加载失败": {
       "extractionState": "manual",
       "localizations": {

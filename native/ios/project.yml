@@ -69,6 +69,7 @@ targets:
       - path: Dudu/Core/Localization.swift
       - path: Dudu/Core/BoardWakeFetch.swift
       - path: Dudu/Core/BoardWakeRecord.swift
+      - path: Dudu/Core/ListDelta.swift
     info:
       path: DuduNotificationService/Info.plist
       properties:

@@ -225,6 +225,7 @@ internal val english = mapOf(
     "Relay 模式下无法打开此页面" to "This page can’t be opened over Relay.",
     "Relay 连接无法传输图片、视频等文件" to "Relay can’t transfer images, videos, or other files.",
     "Relay 连接无法传输视频和文件" to "Relay can’t transfer videos or files.",
+    "本月 Relay 流量已用完" to "This month’s Relay traffic is used up.",
     "内网地址" to "LAN address",
     "公网地址" to "Public address",
     "使用中" to "In use",

@@ -11,15 +11,23 @@ struct BoardSnapshot: Codable, Equatable, Sendable {
     var filterStatuses: [IssueWorkflowStatus]? = nil
     /// When it was written. It orders a board the phone wrote while it was away (`BoardWake`) against the one the App holds; two boards with the same rows are equal whatever their time.
     var savedAt: Date? = nil
+    /// What the computer called exactly this board (`board.version`), when the rows are exactly the ones it sent under that name: the first read after the App starts says it, and a board that did not change
+    /// is not sent again (2026-12-10). Not the format `version` above. Left out when the phone changed the rows itself.
+    var boardVersion: String? = nil
+    var syncCursor: String? = nil
 
     static func == (lhs: BoardSnapshot, rhs: BoardSnapshot) -> Bool {
         lhs.version == rhs.version && lhs.computerID == rhs.computerID && lhs.conversationsByTab == rhs.conversationsByTab
             && lhs.pins == rhs.pins && lhs.unreadCount == rhs.unreadCount && lhs.filterStatuses == rhs.filterStatuses
+            && lhs.boardVersion == rhs.boardVersion && lhs.syncCursor == rhs.syncCursor
     }
 
     func validate(for computerID: String) throws {
         guard version == 1 else { throw ConversationStorageError.unsupportedVersion }
         guard self.computerID == computerID else { throw ConversationStorageError.identityMismatch }
+        if let syncCursor, syncCursor.isEmpty || syncCursor.utf8.count > 128 || conversationsByTab[BoardTab.all.rawValue] == nil {
+            throw ConversationStorageError.invalidData
+        }
         guard unreadCount >= 0, Set(pins).count == pins.count,
               conversationsByTab.allSatisfy({ key, rows in
                   // "backlog" is the scope 未读 replaced (2026-11-21): an older cache may still hold it, and restoring skips it.

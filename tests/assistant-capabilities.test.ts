@@ -6,6 +6,7 @@ import test from 'node:test';
 import { openAssistant } from '../host/assistant/assistant.mjs';
 import { ASSISTANT_REQUESTS } from '../host/assistant/contract.mjs';
 import { DASHBOARD_ACTIONS } from '../host/assistant/dashboard/api.mjs';
+import { PLUGIN_UPDATE_ACTIONS } from '../host/assistant/dashboard/plugin-updates.mjs';
 import { assistantTools } from '../host/assistant/home/tools.mjs';
 import { createInboxApi, INBOX_ACTIONS } from '../host/assistant/inbox/api.mjs';
 import { normalizeRecords } from '../host/assistant/inbox/records.mjs';
@@ -50,6 +51,7 @@ test('all product command contracts are discoverable with schemas, including set
   const operations = new Set(catalog.operations.map((entry: any) => entry.operation));
   for (const [prefix, actions] of [
     ['issues', ISSUE_ACTIONS], ['inbox', INBOX_ACTIONS], ['tasks', TASK_ACTIONS], ['dashboard', DASHBOARD_ACTIONS],
+    ['plugin-update', PLUGIN_UPDATE_ACTIONS],
     ['', assistant.paths],
   ] as Array<[string, string[]]>) {
     for (const action of actions) {
@@ -161,8 +163,10 @@ test('the broad operation entry cannot bypass session identity, delete previews,
   for (const operation of ['../../settings', 'session/arbitrary-rpc', 'inbox/ignore', 'tools/tasks_create']) assert.equal((await execute(operation)).code, 'unknown_operation');
   let changed = false;
   assignment.tasks = { execute: () => { changed = true; } };
+  assignment.pluginUpdates = () => { changed = true; };
   const task = { agent: { session: { id: 'dudu-assistant-task-example' } } };
   assert.equal((await execute('tasks/delete', { id: 'task', revision: 1 }, task)).code, 'not_allowed_in_task');
+  assert.equal((await execute('plugin-update/install', { version: '0.6.0' }, task)).code, 'not_allowed_in_task');
   assert.equal(changed, false);
   const catalog = await call('dudu_capabilities', {}, task);
   assert.equal(catalog.operations.some((entry: any) => entry.operation.startsWith('tasks/')), false);

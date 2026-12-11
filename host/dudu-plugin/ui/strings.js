@@ -178,6 +178,7 @@ const en = {
   // The dashboard. "Edit layout", "Add widget", "Restore default" and "Done" are the design's words; the rest is mine (NEW).
   dashboard: {
     menu: 'Dudu menu', // NEW
+    updatePlugin: 'Update', updatingPlugin: 'Updating',
     editLayout: 'Edit layout', editHint: 'Drag to move, pull an edge to resize', addWidget: 'Add widget', restoreDefault: 'Restore default', done: 'Done', // the hint is the design's line
     settings: 'Settings', board: 'Dashboard', remove: 'Remove widget', addTitle: 'Add widget', addDescription: 'Pick a widget to put on the dashboard.', added: 'Added',
     searchWidgets: 'Search widgets', fullWidth: 'Full width', fullHeight: 'Full height', // design/ui.html gallery; Chinese translations await review; Full height is NEW (2026-11-01)
@@ -566,6 +567,7 @@ const zh = {
   },
   addTo: (name) => `在${name}中新建事项`, lane: { options: '列选项', collapse: '折叠列', expand: '展开列' },
   dashboard: {
+    updatePlugin: '更新', updatingPlugin: '正在更新',
     menu: '嘟嘟菜单', // NEW
     editLayout: '编辑版面', editHint: '拖动移动，拉边调整大小', addWidget: '添加小组件', restoreDefault: '恢复默认', done: '完成', settings: '设置', board: '仪表盘',
     remove: '移除小组件', addTitle: '添加小组件', addDescription: '选择要放到仪表盘上的小组件。', added: '已添加', add: '添加', source: (name) => `来自 ${name}`,

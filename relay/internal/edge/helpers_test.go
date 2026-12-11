@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -109,6 +110,9 @@ type harness struct {
 	usage   *edge.Usage
 }
 
+// testLog is the logger of the next harness; nil discards, a test that reads the log line sets it.
+var testLog *slog.Logger
+
 func newHarness(mode edge.Mode, tune func(*edge.Limits), tunnels fakeTunnels, fullHosts ...string) *harness {
 	lim := edge.DefaultLimits()
 	if tune != nil {
@@ -122,7 +126,7 @@ func newHarness(mode edge.Mode, tune func(*edge.Limits), tunnels fakeTunnels, fu
 		hosts[id] = struct{}{}
 	}
 	hr.h = edge.New(edge.Config{Domain: domain, Mode: mode, FullHosts: hosts, TrustedProxies: edge.DefaultTrustedProxies, Limits: lim},
-		edge.Deps{Tunnels: tunnels, Bans: hr.bans, Usage: hr.usage})
+		edge.Deps{Tunnels: tunnels, Bans: hr.bans, Usage: hr.usage, Log: testLog})
 	return hr
 }
 

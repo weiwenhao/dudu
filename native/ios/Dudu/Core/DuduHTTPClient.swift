@@ -2,6 +2,11 @@ import Foundation
 import CryptoKit
 
 protocol DuduTransport: Sendable {
+    func supportsListUpdates() async -> Bool
+    func supportsBoardSync() async -> Bool
+    func supportsConversationSync() async -> Bool
+    func confirmBoardCursor(_ cursor: String, generation: Int) async
+    func confirmConversationCursor(_ cursor: String?, generation: Int) async
     func connect(
         endpoint: ConnectionEndpoint,
         expectedComputerId: String?,
@@ -23,6 +28,11 @@ protocol DuduTransport: Sendable {
 }
 
 extension DuduTransport {
+    func supportsListUpdates() async -> Bool { false }
+    func supportsBoardSync() async -> Bool { false }
+    func supportsConversationSync() async -> Bool { false }
+    func confirmBoardCursor(_ cursor: String, generation: Int) async {}
+    func confirmConversationCursor(_ cursor: String?, generation: Int) async {}
     #if !DUDU_APP_EXTENSION
     func uploadFile(_ file: PickedFile, sessionID: String) async throws -> JSONValue { throw DuduFailure.remote("UNSUPPORTED") }
     func downloadVideo(_ parameters: [String: JSONValue]) async throws -> URL { throw DuduFailure.remote("UNSUPPORTED") }
@@ -51,6 +61,7 @@ struct HTTPReadyResponse: Decodable, Sendable {
     let type: String
     let protocolVersion: Int
     let computer: Computer
+    let capabilities: [String]
     let deviceId: String?
     /// The legacy flag for a restricted Relay connection. An image-enabled Relay also sends `relayImages`.
     let textOnly: Bool?
@@ -59,7 +70,7 @@ struct HTTPReadyResponse: Decodable, Sendable {
     let relayEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case type, computer, deviceId, textOnly, relayImages, relay, relayEnabled
+        case type, computer, deviceId, capabilities, textOnly, relayImages, relay, relayEnabled
         case protocolVersion = "protocol"
     }
 
@@ -68,6 +79,7 @@ struct HTTPReadyResponse: Decodable, Sendable {
         type = try container.decode(String.self, forKey: .type)
         protocolVersion = try container.decode(Int.self, forKey: .protocolVersion)
         computer = try container.decode(Computer.self, forKey: .computer)
+        capabilities = (try? container.decode([String].self, forKey: .capabilities)) ?? []
         deviceId = try container.decodeIfPresent(String.self, forKey: .deviceId)
         textOnly = try? container.decodeIfPresent(Bool.self, forKey: .textOnly)
         relayImages = try? container.decodeIfPresent(Bool.self, forKey: .relayImages)
@@ -140,11 +152,15 @@ private struct HTTPEvent: Decodable {
 private struct HTTPEventBatch: Decodable {
     let cursor: Int
     let events: [HTTPEvent]
+    let board: JSONValue?
+    let conversation: JSONValue?
 }
 
 private struct HTTPEventsRequest: Encodable {
     let cursor: Int
     let waitMs: Int
+    let boardCursor: String?
+    let conversationCursor: String?
 }
 
 private final class NativeHTTPNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -163,8 +179,13 @@ actor DuduHTTPClient: DuduTransport {
     private struct ActiveConnection {
         let endpoint: ConnectionEndpoint
         let generation: Int
+        let listUpdates: Bool
+        let boardSync: Bool
+        let conversationSync: Bool
         let onEvent: @Sendable (JSONValue) async -> Void
         let onDisconnect: @Sendable () async -> Void
+        var boardCursor: String?
+        var conversationCursor: String?
         var eventsTask: Task<Void, Never>?
     }
 
@@ -198,7 +219,14 @@ actor DuduHTTPClient: DuduTransport {
     /// `notifications.service`: it has a notification extension (`DuduNotificationService`). The plugin does not branch on it today (a notice carries `mutable-content` and `content-available` both); it tells which phones have the extension.
     /// `relay`: it knows Relay's route (`relay=` in a pairing link, `RelayRoute`), and is told `textOnly` on a connection that came through it and the computer's Relay id (`ready.relay`).
     /// `navigation.version`: it keeps the navigation list with the `version` the plugin gave it and sends that back as `known` the next time, so that a list that did not change is not sent again (`unchanged`).
-    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images", "navigation.version"]
+    /// `board.version`: the same for the board (`board.list`): the version it holds goes back as `known`, and a board that did not change is answered `unchanged`.
+    /// `sessions.archived`: the list of sessions (`session.list`) comes without the archived ones, which the sidebar does not show unless the person asks, and the archived ones are read apart (`archived: true`), each list with its own version (2026-12-10).
+    /// `board.delta`, `sessions.delta`: a board or a list of sessions that changed is answered with the rows that changed since the version the phone holds, and the ids that are gone, not the whole list (2026-12-10).
+    /// `inbox.version`: the same for the first page of a tab of the Collector (`inbox.list`): the version it holds goes back as `known`, and a page that did not change is answered `unchanged`.
+    /// `sessions.version`: the same for the list of sessions (`session.list`), which answers an object with the list in it when the computer knows it.
+    /// `lists.push`: change notifications can carry the board, active sessions and inbox rows that changed.
+    /// `board.sync`: resume the board from its own saved cursor, separate from the connection's event cursor.
+    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images", "navigation.version", "board.version", "sessions.version", "sessions.archived", "inbox.version", "board.delta", "sessions.delta", "catalog.version", "lists.push", "board.sync", "board.messages", "conversation.sync"]
     private static var declaration: Data {
         let info = Bundle.main.infoDictionary ?? [:]
         let app = [
@@ -256,6 +284,9 @@ actor DuduHTTPClient: DuduTransport {
         active = ActiveConnection(
             endpoint: selectedEndpoint,
             generation: generation,
+            listUpdates: ready.capabilities.contains("lists.push"),
+            boardSync: ready.capabilities.contains("board.sync"),
+            conversationSync: ready.capabilities.contains("conversation.sync"),
             onEvent: onEvent,
             onDisconnect: onDisconnect
         )
@@ -273,6 +304,19 @@ actor DuduHTTPClient: DuduTransport {
     }
 
     func resolvedEndpoint() async -> ConnectionEndpoint? { active?.endpoint }
+    func supportsListUpdates() async -> Bool { active?.listUpdates == true }
+    func supportsBoardSync() async -> Bool { active?.boardSync == true }
+    func supportsConversationSync() async -> Bool { active?.conversationSync == true }
+
+    func confirmBoardCursor(_ cursor: String, generation: Int) async {
+        guard active?.generation == generation, active?.boardSync == true else { return }
+        active?.boardCursor = cursor
+    }
+
+    func confirmConversationCursor(_ cursor: String?, generation: Int) async {
+        guard active?.generation == generation else { return }
+        active?.conversationCursor = cursor
+    }
 
     /// Used by the address editor too. It verifies identity without changing the active connection.
     func verifyEndpoint(_ endpoint: ConnectionEndpoint) async throws -> ConnectionEndpoint {
@@ -425,11 +469,14 @@ actor DuduHTTPClient: DuduTransport {
         // This request intentionally has no Authorization header, pairing token or URL query.
         let data: Data
         let response: URLResponse
+        // How long a refusal took says whether it came from this phone (a few milliseconds: no route) or from the way out (a round trip).
+        let began = ProcessInfo.processInfo.systemUptime
         do {
             (data, response) = try await session.data(for: request)
         } catch {
             if !Task.isCancelled {
-                DuduLog.networkFailure("http.probe.\(route.kind.rawValue).fail", error: error)
+                DuduLog.networkFailure("http.probe.\(route.kind.rawValue).fail", error: error,
+                                       elapsedMs: (ProcessInfo.processInfo.systemUptime - began) * 1_000)
             }
             throw error
         }
@@ -704,7 +751,10 @@ actor DuduHTTPClient: DuduTransport {
         while !Task.isCancelled, active?.generation == generation, latestGeneration == generation {
             guard let connection = active else { return }
             do {
-                let body = try encoder.encode(HTTPEventsRequest(cursor: cursor, waitMs: 25_000))
+                let body = try encoder.encode(HTTPEventsRequest(
+                    cursor: cursor, waitMs: 25_000, boardCursor: connection.boardCursor,
+                    conversationCursor: connection.conversationCursor
+                ))
                 let (data, response) = try await perform(
                     endpoint: connection.endpoint, route: "events", body: body, timeout: 35
                 )
@@ -731,6 +781,21 @@ actor DuduHTTPClient: DuduTransport {
                         "type": .string("event"),
                         "topic": .string(item.topic),
                         "params": item.params
+                    ]))
+                }
+                if let conversation = batch.conversation, let requested = connection.conversationCursor,
+                   active?.generation == generation, active?.conversationCursor == requested, !Task.isCancelled {
+                    await connection.onEvent(.object([
+                        "type": .string("event"), "topic": .string("session.sync"), "params": conversation
+                    ]))
+                }
+                if let board = batch.board, let requested = connection.boardCursor,
+                   active?.generation == generation, active?.boardCursor == requested, !Task.isCancelled {
+                    // The model confirms its cursor when the rows have been applied. In the meantime
+                    // the next poll can still receive conversation and notification events.
+                    active?.boardCursor = nil
+                    await connection.onEvent(.object([
+                        "type": .string("event"), "topic": .string("board.sync"), "params": board
                     ]))
                 }
             } catch is CancellationError {

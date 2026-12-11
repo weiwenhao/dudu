@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { createAnswerLog } from '../host/answer-log.mjs';
 import { createDuduControl } from '../host/dudu-control.mjs';
 import { createNativeBridge } from '../host/native-bridge.mjs';
 import { createNativeServer } from '../host/native-server.mjs';
@@ -274,4 +277,113 @@ test('the switch of 手机控制 turns Relay on and off, remembers it, puts only
   assert.deepEqual(routeEvents[1].addresses.map((route: any) => route.kind), ['lan']);
   assert.deepEqual([routeEvents[2].relay, routeEvents[2].relayEnabled], [{ hostId: HOST_ID }, true]);
   assert.deepEqual([routeEvents[3].relay, routeEvents[3].relayEnabled], [undefined, false]);
+});
+
+test('an answer through Relay is gzipped when the phone takes gzip and it is big enough; the ordinary address and a phone that does not ask are answered as before', async (t) => {
+  const board = { rows: Array.from({ length: 300 }, (_, index) => ({ id: `s${index}`, title: `会话 ${index}`, preview: '已装到 chuchu 的 iPhone，真机读回是 0.5.0。'.repeat(2), unread: index % 3 === 0 })) };
+  const { token, via, direct } = await setup(t, { dispatch: async (method: string) => (method === 'workspace.list' ? { done: true } : board) });
+  await post(via, `${API}/connect`, token, { capabilities: ['relay'] });
+  // The raw answer: fetch would unpack it by itself.
+  const ask = (base: string, method: string, encoding?: string) => new Promise<{ headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+    const request = http.request(`${base}${API}/request`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(encoding ? { 'accept-encoding': encoding } : {}) } }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => resolve({ headers: response.headers, body: Buffer.concat(chunks) }));
+    });
+    request.on('error', reject);
+    request.end(JSON.stringify({ id: randomUUID(), method, params: {} }));
+  });
+
+  const packed = await ask(via, 'catalog.get', 'gzip, deflate, br');
+  assert.equal(packed.headers['content-encoding'], 'gzip');
+  assert.equal(packed.headers.vary, 'Accept-Encoding');
+  assert.equal(Number(packed.headers['content-length']), packed.body.length);
+  const plain = JSON.parse(gunzipSync(packed.body).toString('utf8'));
+  assert.deepEqual([plain.ok, plain.result.rows.length], [true, 300]);
+  assert.ok(packed.body.length < gunzipSync(packed.body).length / 4, 'the text is a fraction of what it was');
+
+  for (const [base, method, encoding, why] of [
+    [via, 'catalog.get', undefined, 'a phone that does not ask'],
+    [via, 'catalog.get', 'gzip;q=0', 'a phone that refuses gzip'],
+    [via, 'workspace.list', 'gzip', 'an answer too small to be worth it'],
+    [direct, 'catalog.get', 'gzip', 'the ordinary address'],
+  ] as const) {
+    const answer = await ask(base, method, encoding);
+    assert.equal(answer.headers['content-encoding'], undefined, why);
+    assert.equal(JSON.parse(answer.body.toString('utf8')).ok, true, why);
+  }
+});
+
+test('the answer names the call it is for, so that a Relay can say in its log what the bytes were for; a method the API does not have is not named', async (t) => {
+  const { token, via } = await setup(t);
+  await post(via, `${API}/connect`, token, { capabilities: ['relay'] });
+  const named = await post(via, `${API}/request`, token, { id: randomUUID(), method: 'catalog.get', params: {} });
+  assert.equal(named.headers.get('x-dudu-rpc'), 'catalog.get');
+  const unknown = await post(via, `${API}/request`, token, { id: randomUUID(), method: 'x'.repeat(40), params: {} });
+  assert.equal(unknown.headers.get('x-dudu-rpc'), null);
+});
+
+test('a big answer is told in the answers log with its call, its bytes before and after gzip and whether the phone came through Relay; a small one is not told', async (t) => {
+  const lines: any[] = [];
+  const big = { rows: Array.from({ length: 300 }, (_, index) => ({ id: `s${index}`, title: `会话 ${index}`, preview: '已装到 chuchu 的 iPhone，真机读回是 0.5.0。'.repeat(4) })) };
+  const { token, via, direct } = await setup(t, { answerLog: { record: (line: any) => lines.push(line) }, dispatch: async (method: string) => (method === 'workspace.list' ? { done: true } : big) });
+  await post(via, `${API}/connect`, token, { capabilities: ['relay'] });
+  assert.equal((await rpc(via, token, 'catalog.get')).ok, true);   // fetch asks for gzip by itself
+  assert.equal((await rpc(direct, token, 'catalog.get')).ok, true);
+  assert.equal((await rpc(via, token, 'workspace.list')).ok, true);
+  assert.deepEqual(lines.map((line) => [line.method, line.relay]), [['catalog.get', true], ['catalog.get', false]]);
+  const [relayed, local] = lines;
+  assert.ok(relayed.raw >= 20 * 1024 && relayed.sent < relayed.raw / 4, 'through Relay: the bytes sent are the gzipped ones');
+  assert.equal(local.sent, local.raw, 'on the ordinary address nothing is gzipped');
+});
+
+test('local traffic totals include small UTF-8 RPC replies and idle and compressed event polls without recording their contents', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'dudu-traffic-log-'));
+  const answerLog = createAnswerLog(folder);
+  t.after(async () => { await answerLog.flush(); await rm(folder, { recursive: true, force: true }); });
+  const secret = '测试会话正文';
+  const { token, server, direct, via } = await setup(t, {
+    answerLog,
+    dispatch: async (_method, params) => params.known
+      ? { unchanged: true }
+      : { conversations: [{ title: secret }] },
+    readBoardUpdate: async (_connection, cursor) => ({
+      syncBase: cursor, syncCursor: 'private-next-cursor', patches: [{ upserts: [{ title: secret.repeat(500) }] }],
+    }),
+  });
+  await (await post(direct, `${API}/connect`, token)).json();
+  await (await post(via, `${API}/connect`, token, { capabilities: ['board.sync'] })).json();
+
+  async function measure(base: string, path: string, payload: object, gzip = false) {
+    const response = await post(base, `${API}/${path}`, token, payload);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-encoding'), gzip ? 'gzip' : null);
+    const responseBytes = Number(response.headers.get('content-length'));
+    const decodedBytes = (await response.arrayBuffer()).byteLength;
+    if (gzip) assert.ok(responseBytes > 0 && responseBytes < decodedBytes);
+    else assert.equal(responseBytes, decodedBytes);
+    return { requestBytes: Buffer.byteLength(JSON.stringify(payload)), responseBytes };
+  }
+
+  const rpcBody = { id: randomUUID(), method: 'board.list', params: { tab: 'all', input: secret } };
+  const first = await measure(direct, 'request', rpcBody);
+  const second = await measure(direct, 'request', { ...rpcBody, id: randomUUID() });
+  const unchanged = await measure(direct, 'request', { ...rpcBody, id: randomUUID(), params: { known: 'private-version' } });
+  const idle = await measure(direct, 'events', { cursor: 0, waitMs: 0 });
+  const patch = await measure(via, 'events', { cursor: 0, waitMs: 0, boardCursor: 'private-cursor' }, true);
+  const rejected = await post(direct, `${API}/request`, 'invalid', rpcBody);
+  assert.equal(rejected.status, 401);
+  await rejected.arrayBuffer();
+  await server.close();
+
+  const log = await readFile(join(folder, 'diagnostics', 'traffic.jsonl'), 'utf8');
+  assert.deepEqual(JSON.parse(log).calls, [
+    { route: 'direct', method: 'board.list', kind: 'list', count: 2,
+      requestBytes: first.requestBytes + second.requestBytes, responseBytes: first.responseBytes + second.responseBytes,
+      maxResponseBytes: Math.max(first.responseBytes, second.responseBytes) },
+    { route: 'direct', method: 'board.list', kind: 'unchanged', count: 1, ...unchanged, maxResponseBytes: unchanged.responseBytes },
+    { route: 'direct', method: 'events', kind: 'idle', count: 1, ...idle, maxResponseBytes: idle.responseBytes },
+    { route: 'relay', method: 'events', kind: 'board-delta', count: 1, ...patch, maxResponseBytes: patch.responseBytes },
+  ]);
+  assert.ok([secret, token, rpcBody.id, 'private-version', 'private-cursor', 'private-next-cursor'].every((value) => !log.includes(value)));
 });

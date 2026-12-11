@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { relayDelay } from '../host/relay-backoff.mjs';
-import { createRelayClient, hostIdOf, loadRelayIdentity } from '../host/relay-client.mjs';
+import { createRelayClient, hostIdOf, loadRelayIdentity, networkSignature } from '../host/relay-client.mjs';
 
 // The contract between this computer and Relay (docs/relay.md, 「协议」): the signed Upgrade request, HTTP/2 in which Relay is the client, and what is handed on to the plugin's own listener.
 // A fake Relay in Node stands in for the Go server; a fake listener stands in for the plugin's native server.
@@ -106,6 +106,18 @@ test('only first enrollment invokes the release helper and signs the server chal
     assert.equal(request.batch, undefined);
   }
   assert.notEqual(first.id, reconnect.id);
+});
+
+test('with the network watch on, which is how the plugin runs it, starting the client still reaches Relay', { timeout: 5000 }, async (t) => {
+  // Every other test here turns the watch off. A local variable named like networkSignature() once hid that function: start() threw before it connected and the plugin never reached Relay (2026-12-10).
+  const folder = await mkdtemp(join(tmpdir(), 'dudu-relay-watch-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const relay = await fakeRelay(t);
+  const client = createRelayClient({ folder, server: relay.url, forwardPort: () => 1 });
+  t.after(() => client.close());
+  client.start();
+  await connected(client);
+  assert.equal(relay.tunnels.length, 1);
 });
 
 test('the computer signs in, is answered over HTTP/2, and hands only the native API on to its own listener', async (t) => {
@@ -225,4 +237,17 @@ test('a refused sign-in is not a failure of the interface: the client stays conn
   await new Promise<void>((resolve) => { const timer = setInterval(() => { if (timers.length) { clearInterval(timer); resolve(); } }, 5); });
   assert.equal(client.status(), 'connecting');
   assert.equal(timers[0].ms, 1000);
+});
+
+test('an address that says nothing about the way to the Internet is not a change of network, so the tunnel to Relay is not reopened for it', () => {
+  const at = (address: string, internal = false) => ({ address, internal, family: address.includes(':') ? 'IPv6' : 'IPv4' });
+  const home = { lo0: [at('127.0.0.1', true), at('::1', true)], en0: [at('192.168.1.20'), at('fe80::1c2:3'), at('2409:8a28:1:2::5')] };
+  // The tunnel of a plugged-in iPhone (unique-local fd.. address), AWDL, a self-assigned address and the network of a virtual machine or a container (bridge100: a private address of its own and a
+  // unique-local one) come and go while the way out stays the same.
+  const noise = { ...home, utun4: [at('fe80::2'), at('fd9c:44b8:3e1::1')], awdl0: [at('fe80::3')], en5: [at('169.254.7.7')], utun5: [at('fc00::9')],
+    bridge100: [at('192.168.64.1'), at('fda1:599:367b:b295::1')], docker0: [at('172.17.0.1')] };
+  assert.equal(networkSignature(noise), networkSignature(home));
+  // Another address on the real interface, or a VPN with a routable address of its own, is a change.
+  assert.notEqual(networkSignature({ ...home, en0: [at('10.0.0.7')] }), networkSignature(home));
+  assert.notEqual(networkSignature({ ...home, utun3: [at('100.101.102.103')] }), networkSignature(home));
 });

@@ -146,6 +146,30 @@ const stripped = (headers, drop) => {
  * `forwardPort()` is the port of the plugin's listener that only hears this computer (undefined while it is not open). `onChange(status)` hears `off`, `connecting` and `connected`.
  * The clock and the timers can be given so that a test needs no waiting.
  */
+// The networks that a virtual machine, a container or the system itself builds on this computer (macOS `bridge100` of a VM or of Internet Sharing, Docker's and libvirt's bridges, AWDL, ...):
+// none of them is the way out, and they appear and disappear while the way out stays the same.
+const HOST_ONLY_INTERFACE = /^(?:bridge|vmnet|vmenet|docker|br-|veth|virbr|vboxnet|awdl|llw|anpi)/iu;
+
+/**
+ * The addresses of this computer that say something about its way to the Internet, as sorted `interface:address` items: a change in them is "moved to another network" (`tick`, below).
+ * Left out are the interfaces of host-only networks (`HOST_ONLY_INTERFACE`) and the addresses that only reach the local link or the machine itself: IPv6 link-local (fe80::/10), IPv6 unique-local
+ * (fc00::/7, what the tunnels of the system's own services use, such as the one to a plugged-in iPhone) and IPv4 link-local (169.254.0.0/16). Until 2026-12-10 every address but fe80:: counted, and each time
+ * an iPhone's tunnel or a container's network came or went the tunnel to Relay was closed and opened again, 9 to 19 seconds long, as many times as that link flapped.
+ */
+export function networkSignature(interfaces) {
+  const local = (address) => {
+    const text = String(address).toLowerCase();
+    if (text.includes(':')) {
+      const first = Number.parseInt(text.split(':', 1)[0] || '0', 16);
+      return (first & 0xffc0) === 0xfe80 || (first & 0xfe00) === 0xfc00;
+    }
+    return text.startsWith('169.254.');
+  };
+  return JSON.stringify(Object.entries(interfaces)
+    .filter(([name]) => !HOST_ONLY_INTERFACE.test(name))
+    .flatMap(([name, list]) => (list ?? []).filter((item) => !item.internal && !local(item.address)).map((item) => `${name}:${item.address}`)).sort());
+}
+
 export function createRelayClient({
   folder, server = RELAY_SERVER, forwardPort, onChange = () => {}, log = () => {},
   proveEnrollment = releaseProof, now = Date.now, random = Math.random, setTimer = setTimeout, clearTimer = clearTimeout, watch = true,
@@ -171,7 +195,8 @@ export function createRelayClient({
   let current;
   let watcher;
   let lastTick = 0;
-  let networkSignature = '';
+  // Named apart from the module's `networkSignature()`: a local of the same name would hide it and `signature()` below would call a string.
+  let lastNetwork = '';
 
   const setStatus = (next) => {
     if (status === next) return;
@@ -179,8 +204,7 @@ export function createRelayClient({
     try { onChange(next); } catch { /* the listener's trouble */ }
   };
 
-  const signature = () => JSON.stringify(Object.entries(networkInterfaces())
-    .flatMap(([name, list]) => (list ?? []).filter((item) => !item.internal && !item.address.startsWith('fe80:')).map((item) => `${name}:${item.address}`)).sort());
+  const signature = () => networkSignature(networkInterfaces());
 
   function forward(stream, headers, mode) {
     const reply = (code, name) => {
@@ -322,8 +346,8 @@ export function createRelayClient({
     const slept = lastTick && time - lastTick > 4 * WATCH_MS;
     lastTick = time;
     const changed = signature();
-    const moved = networkSignature && changed !== networkSignature;
-    networkSignature = changed;
+    const moved = lastNetwork && changed !== lastNetwork;
+    lastNetwork = changed;
     // Anything Relay sent (its pings, a window update, a request) counts as a sign of life, whichever way the HTTP/2 session reports it.
     if (current?.socket && current.socket.bytesRead !== current.read) { current.read = current.socket.bytesRead; current.lastSeen = time; }
     if (current?.session && time - current.lastSeen > SILENCE_MS) end(current);
@@ -366,7 +390,7 @@ export function createRelayClient({
       setStatus('connecting');
       if (watch) {
         lastTick = now();
-        networkSignature = signature();
+        lastNetwork = signature();
         watcher = setInterval(tick, WATCH_MS);
         watcher.unref?.();
       }

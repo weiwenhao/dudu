@@ -19,6 +19,8 @@ const size = { anyOf: [{ type: 'integer', minimum: 1 }, { const: 'fill' }] };
 const unavailable = () => ({ outcome: 'error', code: 'unavailable' });
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
 const taskRun = (exec) => exec?.agent?.session?.id?.startsWith('dudu-assistant-task-') === true;
+const unavailableInTask = (operation, exec) => taskRun(exec)
+  && (operation.startsWith('tasks/') || operation === 'plugin-update/install');
 
 /** Validate the discovered operation, including nested fields; the outer tool deliberately has only one generic arguments slot. */
 export function matchesSchema(value, schema) {
@@ -119,6 +121,11 @@ export function createAssistantCapabilities({ assistant, assignment, issues, das
   for (const action of DASHBOARD_ACTIONS) add(`dashboard/${action}`, dashboardSchemas[action],
     `The dashboard interface's ${action} operation. Only change the layout when the owner requests it; get includes widget declarations and undo.`,
     (args) => action === 'set' ? dashboard.set(args.layout, args) : action === 'catalog' ? dashboard.catalog(args.widgets) : dashboard[action](args));
+  add('plugin-update/check', object(), 'Check for an update to Dudu through the current DSH profile’s plugin manager.',
+    (args, exec) => assignment.pluginUpdates?.('check', args, exec) ?? unavailable());
+  add('plugin-update/install', object({ version: { ...text, minLength: 1, maxLength: 128 } }, ['version']),
+    'Start the exact Dudu plugin update offered by plugin-update/check, only when the owner explicitly asks to install it now. DSH manages installation and may reload Dudu before the operation settles.',
+    (args, exec) => assignment.pluginUpdates?.('install', args, exec) ?? unavailable());
   add('projects/list', object(), 'List the existing project folders.', async () => assignment.projects?.list() ?? { outcome: 'success', projects: await dsh.projects() });
   add('projects/create', object({ path: text, name: text, createDirectory: boolean }, ['path']),
     'Add the project folder the owner chose, through DSH’s workspace registry. Create a directory only when explicitly requested.',
@@ -254,18 +261,18 @@ export function createAssistantCapabilities({ assistant, assignment, issues, das
     list: ({ query = '', operation } = {}, exec) => {
       if (operation) {
         const found = catalog.get(operation);
-        if (taskRun(exec) && operation.startsWith('tasks/')) return { outcome: 'error', code: 'not_allowed_in_task' };
+        if (unavailableInTask(operation, exec)) return { outcome: 'error', code: 'not_allowed_in_task' };
         return found ? { outcome: 'success', operation, description: found.description, parameters: found.parameters } : { outcome: 'error', code: 'unknown_operation' };
       }
       const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
       return { outcome: 'success', operations: [...catalog.values()]
-        .filter((entry) => !taskRun(exec) || !entry.operation.startsWith('tasks/'))
+        .filter((entry) => !unavailableInTask(entry.operation, exec))
         .filter((entry) => words.every((word) => `${entry.operation} ${entry.description}`.toLowerCase().includes(word)))
         .map(({ operation, description }) => ({ operation, description })) };
     },
     async execute(operation, args = {}, exec) {
       if (typeof operation !== 'string') return { outcome: 'error', code: 'unknown_operation' };
-      if (taskRun(exec) && operation.startsWith('tasks/')) return { outcome: 'error', code: 'not_allowed_in_task' };
+      if (unavailableInTask(operation, exec)) return { outcome: 'error', code: 'not_allowed_in_task' };
       const entry = catalog.get(operation);
       if (!entry) return { outcome: 'error', code: 'unknown_operation' };
       if (!matchesSchema(args, entry.parameters)) return { outcome: 'needs_clarification', code: 'invalid_arguments', parameters: entry.parameters };

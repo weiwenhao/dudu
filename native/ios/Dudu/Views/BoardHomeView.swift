@@ -32,8 +32,8 @@ struct BoardView: View {
     @ObservedObject var store: DuduStore
     let topInset: CGFloat
     var isActive = true
-    let onOpen: (BoardIssue, BoardOpenTrace) async -> Void
-    let onOpenAssistant: (BoardOpenTrace) async -> Void
+    let onOpen: (BoardIssue, BoardMessagePosition?, BoardOpenTrace) async -> Void
+    let onOpenAssistant: (BoardMessagePosition?, BoardOpenTrace) async -> Void
     let onDetail: (BoardIssue) -> Void
     @State private var actions = BoardConversationActions()
     @State private var revealed: String?
@@ -209,7 +209,8 @@ struct BoardView: View {
         trace.record("accepted", state: entry.isAssistant ? "assistant" : "issue")
         Task {
             defer { if opening == entry.id { opening = nil } }
-            if let issue = entry.issue { await onOpen(issue, trace) } else { await onOpenAssistant(trace) }
+            if let issue = entry.issue { await onOpen(issue, entry.messagePosition, trace) }
+            else { await onOpenAssistant(entry.messagePosition, trace) }
             trace.record("dispatch_finished")
         }
     }
@@ -223,7 +224,7 @@ struct BoardView: View {
         subIssueSelection = nil
         guard isActive, selection.computer == store.activeComputer?.id, selection.connection == store.connectionRevision else { return }
         // Keep the existing issue-conversation route, after the sheet has actually dismissed.
-        Task { await onOpen(selection.issue, BoardOpenTrace()) }
+        Task { await onOpen(selection.issue, nil, BoardOpenTrace()) }
     }
     private func clearActions() {
         actions = BoardConversationActions()

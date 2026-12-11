@@ -160,7 +160,7 @@ private fun HomeRoots(state: UiState, model: DuduViewModel, active: Boolean, ope
     LaunchedEffect(state.computerId, state.connected, active, lifecycle) {
         if (active && state.connected) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                model.refreshInboxCount()
+                model.refreshInboxCount(ifDue = true)
                 kotlinx.coroutines.delay(5_000)
             }
         }
@@ -581,6 +581,8 @@ fun problemText(code: String): String = when (code) {
     "UNSUPPORTED" -> w("暂不支持此操作。")
     "FORBIDDEN" -> w("电脑拒绝了此操作。")
     "BUSY", "busy" -> w("电脑正在处理其他操作，请稍后重试。")
+    // Relay's own answer (429 QUOTA): this computer has used up its traffic of the month (the iPhone's `DuduFailure.message`).
+    "QUOTA" -> w("本月 Relay 流量已用完")
     "LIMIT_EXCEEDED" -> w("上传失败")
     // A message of 嘟嘟's box to an issue that was not sent or not delivered: the desktop's approved words, as the iPhone's `AssistantRelayResult.errorText`.
     "RELAY_empty_request" -> w("@ 后面还要写要说的话。")

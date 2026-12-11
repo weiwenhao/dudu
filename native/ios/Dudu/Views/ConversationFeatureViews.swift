@@ -146,7 +146,6 @@ struct ConversationToolSheet: View {
     @State private var detail: ConversationToolDetail?
     @State private var input = ""
     @State private var output = ""
-    @State private var metadata = ""
     @State private var failure: String?
     @State private var loading = false
     @State private var retryRevision = 0
@@ -169,7 +168,6 @@ struct ConversationToolSheet: View {
                     if let detail {
                         textSection(L10n.text("输入"), text: input, page: detail.input, field: "input")
                         textSection(L10n.text("输出"), text: output, page: detail.output, field: "output")
-                        if !metadata.isEmpty { textSection(L10n.text("元数据"), text: metadata, page: detail.metadata, field: "metadata") }
                         ForEach(detail.images, id: \.id) { image in
                             if let access {
                                 ConversationImageThumbnail(
@@ -214,6 +212,8 @@ struct ConversationToolSheet: View {
                     requestedOffset = offset
                     retryRevision += 1
                 }
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity)
                     .disabled(loading)
                     .accessibilityIdentifier("tool.more.\(field)")
             }
@@ -237,16 +237,12 @@ struct ConversationToolSheet: View {
                 detail = result
                 input = result.input.text
                 output = result.output.text
-                metadata = result.metadata.text
             } else if field == "input" {
                 input += result.input.text
                 detail?.input = result.input
             } else if field == "output" {
                 output += result.output.text
                 detail?.output = result.output
-            } else {
-                metadata += result.metadata.text
-                detail?.metadata = result.metadata
             }
             requestedField = nil
             requestedOffset = 0

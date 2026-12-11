@@ -155,6 +155,26 @@ Codex 的模型执行。压缩的失败是网桥对 DSH `purpose: 'compaction'` 
 会话 ID 正确交给驱动；该用例在旧实现失败、修复后通过。相关续接、中断、失败和原生手动压缩的定向单测共 6 条通过。
 未调用真实模型，未跑 DSH/browser E2E；尚未更新正式 Desktop。
 
+## 从 Codex、Claude 换到 DSH 自己运行的模型：摘要不再被拒绝（2026-12-11）
+
+一个很长的 ChatGPT（Codex）对话换到 DeepSeek，每轮都报 `MODEL_SWITCH_COMPACTION_FAILED`：「Manual compaction is not available for ChatGPT through OAR」，界面上是「待交接 GPT-6.2 Sol → DeepSeek-V4.1-Flash」。
+
+原因：DSH 在换模型时，把整段展示历史按新模型的真实窗口估算，超过就先做摘要（`compaction-basic`，`purpose: 'compaction'`）。摘要用的是「最近一次请求的模型」，也就是还在 ChatGPT 的网桥。网桥对这个请求一直是拒绝（原生 harness 自己管上下文，不该由 DSH 摘要），于是整次切换失败，原模型保留。换到 harness 本身不受影响（它们的窗口是占位值，永远不触发）；只有换到 DSH 自己运行的模型（DeepSeek 等）才会走到这里，历史短时估算不过线，所以前面的 12 组切换检查都没碰到。
+
+做法：网桥不再拒绝，改为回答一份「交接摘要」：和换智能体时交给另一个智能体的是同一份（`handoff/` 下 T3 的预算和渲染，`HarnessBridge.compactionDigest`），已结束的轮次在预算内按时间选取，省略的部分写明可以用 `thread_read` 读回。预算取 DSH 给摘要的输出上限和 `DUDU_CONTEXT_HANDOFF_TOKEN_CAP`（默认 16,000）中较小的，至少 1,000。不启动 harness、不调用模型。手动 `/compact` 不变：harness 没有 `compact` 时仍然报「Manual compaction is not available」。
+
+没有被修的：如果 DSH 找不到能把上下文压到阈值以下的范围（比如单条消息就超过新模型的窗口），摘要之后仍会失败，这是 DSH 自己的判断。验证：`tests/harness-bridge.test.ts` 新增一例；没有用真实模型切换。
+
+## 大 Claude 对话的同步：从末尾回找（2026-12-11）
+
+一个 1.35 GB 的 Claude Code 对话（已关联到 DSH 会话）每次同步都整份读进内存，几次把 DSH 宿主的堆顶到上限（`FATAL ERROR: JavaScript heap out of memory`）。
+
+现在，对超过 128 MB 的已关联 Claude 对话：DSH 会话日志里记着最后一条已导入的消息（其 id 是 Claude 记录的 uuid），从原文件末尾往回找这条记录（`host/providers/native/claude-anchor.mjs`，每块 1 MB，最多回找 32 MB），找到后从它所在的那一轮读到末尾（`readClaudeHistory` 的 `from`），只对这一段做同步。找不到、距离末尾超过 32 MB、或对话回退到了读取范围之前时，不读整份，而是写一行日志说明原因（`[dudu] Claude sync skipped (...)`），并且一小时内不再尝试。
+
+日志：每种情况每 10 分钟最多一行；成功同步的那一行写明回找读了多少 MB、读取段多大、轮次数、写入了什么或为什么推迟。
+
+没有改的部分：DSH 会话日志本身仍然整份读进内存。它解压后 356 MB、约 10.6 万条记录，解析后约 540 MB 堆（在独立进程里测得）。每次尝试至少读一次（找最后导入的消息）；同步写入时再读一次，通常命中 DSH 的读取缓存，不再解析。DSH 没有只读尾部的接口，它自己还会保留解析结果：读取缓存最多两份，冷会话的准备观察最多五份，未被使用的也保留到被挤出（DSH 0.2.2-rc.5 源码：`dsh-session-persistence-jsonl/src/index.ts`、`dsh-session-query/src/observation.ts`）。新建（导入）超大 Claude 对话时仍然整份读取（会写日志）。测试：`tests/native-claude-anchor.test.ts`（回找、输入、上限、回退拒绝，以及关联大对话的同步）。
+
 ## 官方 OAR 0.120.0 与九个新供应商（2026-11-19）
 
 主人（2026-11-19）：“OAR 供应商全面接入……目前 oar 已经支持了大量的供应商”，随后 “接着做完把，oar 升级，然后接入”。

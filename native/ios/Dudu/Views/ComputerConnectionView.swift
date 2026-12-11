@@ -114,7 +114,6 @@ struct ComputerConnectionView: View {
             VStack(spacing: 0) {
                 ForEach(addresses.indices, id: \.self) { index in
                     let address = addresses[index]
-                    if index > 0 { Divider().overlay(DuduStyle.line) }
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(address.kind == .relay ? RelayRoute.name : address.kind == .lan ? L10n.text("内网地址") : L10n.text("公网地址"))
@@ -124,31 +123,40 @@ struct ComputerConnectionView: View {
                                     .accessibilityIdentifier("computer.connection.in-use")
                             }
                         }
-                        if address.kind == .relay {
-                            if let id = RelayRoute.hostID(inHost: URLComponents(string: address.url)?.host ?? "") {
-                                HStack(spacing: 6) {
-                                    Text(verbatim: id).font(.system(size: 12, design: .monospaced))
-                                    Button {
-                                        UIPasteboard.general.string = id
-                                        copiedRelayID = id
-                                    } label: {
-                                        DuduIcon(copiedRelayID == id ? .check : .copy, size: 16)
-                                            .frame(width: 36, height: 28).contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(L10n.text("复制"))
+                        Group {
+                            if address.kind == .relay {
+                                if let id = RelayRoute.hostID(inHost: URLComponents(string: address.url)?.host ?? "") {
+                                    let copyWidth: CGFloat = 36
+                                    Text(verbatim: id)
+                                        .padding(.trailing, copyWidth + 6)
+                                        // Keep the copy target without letting it set the text line's height.
+                                        .overlay(alignment: .trailing) {
+                                            Button {
+                                                UIPasteboard.general.string = id
+                                                copiedRelayID = id
+                                            } label: {
+                                                DuduIcon(copiedRelayID == id ? .check : .copy, size: 14)
+                                                    .offset(y: -0.5)
+                                                    .frame(width: copyWidth, height: 28, alignment: .leading)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel(L10n.text("复制"))
+                                        }
                                 }
-                                .foregroundStyle(DuduStyle.muted)
+                            } else {
+                                Text(address.url).textSelection(.enabled)
                             }
-                        } else {
-                            Text(address.url)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(DuduStyle.muted)
-                                .textSelection(.enabled)
                         }
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(DuduStyle.muted)
                     }
-                    .padding(.vertical, 14)
+                    .padding(.top, 14)
+                    .padding(.bottom, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .top) {
+                        if index > 0 { Divider().overlay(DuduStyle.line) }
+                    }
                 }
             }
             .padding(.horizontal, 16)

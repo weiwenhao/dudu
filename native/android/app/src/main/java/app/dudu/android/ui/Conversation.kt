@@ -706,10 +706,11 @@ fun ConversationPage(state: UiState, model: DuduViewModel) {
             MaterialTheme.colorScheme.background, composerHeight, WindowInsets.navigationBars.exclude(WindowInsets.ime),
         )
         Box(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding())) {
-            if (session == null) Box(Modifier.align(Alignment.Center).padding(bottom = underBar)) { DeliveryLoadingMark(22) }
+            if (session == null)
+                Box(Modifier.align(Alignment.Center).padding(bottom = underBar)) { DeliveryLoadingMark(22) }
             // Nothing in the conversation yet: the iPhone's `ConversationEmptyState` once it has been read from the computer, its wait until then.
             else if (!hasContent && prompts == 0) Box(Modifier.align(Alignment.Center).padding(bottom = underBar)) {
-                if (state.connected && !session.cached) ConversationEmptyState() else DeliveryLoadingMark(22)
+                if (state.connected && !session.cached && !state.awaitingPreview) ConversationEmptyState() else DeliveryLoadingMark(22)
             }
             else LazyColumn(Modifier.fillMaxSize().then(historyBackdrop).testTag("message-list"), state = list,
                 contentPadding = PaddingValues(start = 24.dp, end = 24.dp,
@@ -940,8 +941,8 @@ private fun PendingMessage(pending: Boolean, content: @Composable () -> Unit) {
 
 private fun openTool(call: JSONObject, session: Session, model: DuduViewModel) {
     val reference = session.transcript?.optJSONObject("tools")?.optJSONObject(call.optString("id"))
-    val seq = reference?.optLong("seq", -1) ?: call.optLong("seq", -1)
-    val resultSeq = reference?.optLong("resultSeq", -1) ?: call.optLong("resultSeq", -1)
+    val seq = reference?.optLong("seq", -1)?.takeIf { it >= 0 } ?: call.optLong("seq", -1)
+    val resultSeq = reference?.optLong("resultSeq", -1)?.takeIf { it >= 0 } ?: call.optLong("resultSeq", -1)
     model.navigate(Route("tool", call.optString("name"), params = json("seq" to seq, "callId" to call.getString("id")).apply {
         if (resultSeq >= 0) put("resultSeq", resultSeq)
     }))

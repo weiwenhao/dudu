@@ -8,7 +8,7 @@ import { contextUsageTracker } from './context-usage.mjs';
 import { ContextHandoffBudgetError, ContextHandoffDeliveryUncertainError, deliverContextHandoffs, isSlashCommandMessage, withInlineContext } from './handoff/context-handoff-delivery.mjs';
 import { handoffBudget, handoffTokenCap, historyResponseItems, renderHistory } from './handoff/handoff-budget.mjs';
 import { prepareProviderHandoff } from './handoff/context-handoff-service.mjs';
-import { planProviderSwitch } from './handoff/history.mjs';
+import { isHandoffSourceRun, planProviderSwitch, readThread } from './handoff/history.mjs';
 import { contextHandoffs } from './handoff/store.mjs';
 
 // An external harness (Claude Code, Codex) runs a turn with its own loop, tools and permissions. DSH's loop
@@ -278,6 +278,25 @@ export class HarnessBridge {
   async historyOf(sessionId, signal) {
     const events = await this.eventsOf?.(sessionId, signal);
     return withInputDeliveries(events, await this.inputJournal?.read(this.route, sessionId) ?? []);
+  }
+
+  /**
+   * What DSH asks for (`purpose: 'compaction'`) when a conversation that ran on this harness moves to a model DSH runs itself and the whole of it does not fit that model: a summary to stand in for the older part.
+   * The harness's own context is not DSH's to summarize, so the summary is what a handoff to another agent carries: the finished turns within a budget, and what it leaves out readable through `thread_read`
+   * (2026-12-11: the switch from ChatGPT to DeepSeek failed on a long conversation with "Manual compaction is not available for ChatGPT through OAR").
+   */
+  async compactionDigest(sessionId, maxTokens, signal) {
+    const threadId = `dsh:${sessionId}`;
+    const { runs, items } = readThread(await this.historyOf(sessionId, signal), threadId);
+    const finished = runs.filter(isHandoffSourceRun);
+    if (!finished.length) return 'The earlier conversation has no messages to carry over.';
+    const covered = new Set(finished.map((run) => run.id));
+    const tokenCap = Math.max(1_000, Math.min(handoffTokenCap(), Number.isFinite(maxTokens) ? maxTokens : Infinity));
+    return prepareProviderHandoff({
+      threadId, targetRunId: 'compaction', fromProviderThreadIds: [], toProviderThreadId: this.route,
+      coveredRunOrdinals: { from: finished[0].ordinal, to: finished.at(-1).ordinal }, runs, strategy: 'full_thread_summary',
+      items: items.filter((item) => covered.has(item.runId)),
+    }, { tokenCap }).summaryText;
   }
 
   deliveryOf(sessionId, prompts) {
@@ -656,8 +675,9 @@ export function createHarnessAdapter(bridge) {
       const { signal } = options;
       try {
         if (options.purpose) {
-          if (options.purpose === 'compaction') throw manualCompactionError(driver.name);
-          yield* single(options.purpose === 'session-title' ? titleOf(options.messages) : '');
+          const text = options.purpose === 'compaction' ? await bridge.compactionDigest(options.sessionId, options.maxTokens, signal)
+            : options.purpose === 'session-title' ? titleOf(options.messages) : '';
+          yield* single(text);
           return;
         }
         bridge.beforeStep?.(options.sessionId);

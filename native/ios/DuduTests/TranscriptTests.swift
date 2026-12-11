@@ -85,6 +85,35 @@ final class TranscriptTitleTests: XCTestCase {
 }
 
 final class TranscriptBuilderTests: XCTestCase {
+    func testWatchedChangesMergeWithLateOlderPagesAndReplaceDisjointWindows() {
+        let preview = BoardMessagePosition(sessionID: "session", seq: 12, entryID: nil)
+        let held = Transcript(
+            entries: [.init(type: "user", id: "first", seq: 8, text: "First")], turns: [],
+            live: .init(id: "live", text: "Writing", reasoning: nil, calls: nil, complete: nil),
+            beforeSeq: 5, throughSeq: 10, hasMore: true, synchronized: true
+        )
+        let streamed = Transcript(entries: [], turns: [],
+            live: .init(id: "live", text: nil, reasoning: nil, calls: nil, complete: nil, textAppend: " more"),
+            beforeSeq: 5, throughSeq: 10, synchronized: true, incremental: true)
+        XCTAssertEqual(held.merging(streamed).live?.text, "Writing more")
+        XCTAssertFalse(preview.isCovered(by: held))
+
+        let reply = TranscriptEntry(type: "assistant", id: "reply", seq: 12, text: "New reply")
+        let update = Transcript(entries: [reply], turns: [], live: nil, beforeSeq: 5, throughSeq: 12, synchronized: true, incremental: true)
+        let older = Transcript(entries: [.init(type: "user", id: "older", seq: 1, text: "Earlier"), reply],
+            turns: [], live: nil, beforeSeq: 1, throughSeq: 10, synchronized: true)
+        let merged = older.merging(held.merging(update))
+        XCTAssertEqual(merged.entries.map(\.id), ["older", "first", "reply"])
+        XCTAssertTrue(preview.isCovered(by: merged))
+        XCTAssertNil(merged.live)
+        XCTAssertEqual(merged.merging(update).entries.map(\.id), ["older", "first", "reply"])
+
+        let reset = Transcript(entries: [.init(type: "assistant", id: "latest", seq: 29, text: "Latest")],
+            turns: [], live: nil, beforeSeq: 25, throughSeq: 30, hasMore: true, synchronized: true)
+        XCTAssertEqual(merged.merging(reset).entries.map(\.id), ["latest"])
+        XCTAssertEqual(merged.merging(reset).beforeSeq, 25)
+    }
+
     private func call(_ id: String, _ name: String, _ detail: String, activity: String = "commands", status: String = "done")
         -> TranscriptCall {
         TranscriptCall(id: id, name: name, activity: activity, detail: detail, status: status)

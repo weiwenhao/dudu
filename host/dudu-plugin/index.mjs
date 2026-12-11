@@ -38,7 +38,7 @@ import { installPlanCommandScope } from './dist/providers/plan-commands.mjs';
 import { permissionOf } from './dist/providers/permission.mjs';
 import { createIssues } from './dist/assistant/issues/index.mjs';
 import { createIssuesApi, ISSUE_ACTIONS } from './dist/assistant/issues/api.mjs';
-import { issueModels } from './dist/assistant/issues/models.mjs';
+import { createIssueModels } from './dist/assistant/issues/models.mjs';
 import { createIssueAttachmentApi } from './dist/assistant/issues/attachments.mjs';
 import { sourceOf } from './dist/assistant/issues/source.mjs';
 import { createInboxApi, INBOX_ACTIONS } from './dist/assistant/inbox/api.mjs';
@@ -57,6 +57,7 @@ import { createTaskHost } from './dist/assistant/tasks/host.mjs';
 import { sessionOptions } from './dist/assistant/dispatch/rules.mjs';
 import { createDashboard } from './dist/assistant/dashboard/index.mjs';
 import { createDashboardApi, DASHBOARD_ACTIONS } from './dist/assistant/dashboard/api.mjs';
+import { createPluginUpdates, DUDU_PACKAGE, PLUGIN_UPDATE_ACTIONS } from './dist/assistant/dashboard/plugin-updates.mjs';
 import { GridStackEngine } from './dist/assistant/dashboard/engine.mjs';
 import { openAssistant } from './dist/assistant/assistant.mjs';
 import { createCards } from './dist/assistant/home/cards.mjs';
@@ -97,6 +98,8 @@ const deepSleepAfter = Number(process.env.DUDU_DEEP_SLEEP_MS) > 0 ? Number(proce
 
 // Capture the loaded package once, so an old runtime cannot report newly installed files as its own.
 const runtimeIdentity = await desktopPackageIdentity(dirname(fileURLToPath(import.meta.url)));
+// DSH may unload Dudu before its update settles. The new instance reads the same pending result for this host.
+const pluginUpdateCache = Symbol.for('dsh-dudu.plugin-update');
 // What 嘟嘟 needs to write a widget travels in this package: the guide next to index.mjs.
 const widgetKit = { guide: join(dirname(fileURLToPath(import.meta.url)), 'WIDGETS.md') };
 
@@ -492,7 +495,7 @@ async function startAssignment(ctx, folder, assignment) {
       return { model: model ?? configured.model, effort: configured.effort, ...(agent === 'claude' ? { access: 'workspace-write' } : {}) };
     },
   });
-  assignment.issueModels = (params) => issueModels(dsh, params);
+  assignment.issueModels = createIssueModels(dsh, { file: join(folder, 'assistant', 'issue-model-defaults.json') });
   const titles = await step('assignment.titles.create', () => createSessionTitles({ issues: assignment.issues, dsh, file: join(folder, 'assistant', 'session-titles.json') }));
   // DSH lists the models of the harnesses the first time it is asked, which takes a moment; the first issue given to an agent need not wait.
   void dsh.models().catch(() => {});
@@ -641,7 +644,7 @@ async function startAssignment(ctx, folder, assignment) {
   };
   const warmActivity = sessionActivity.refresh;
   assignment.sessionStatus = sessionActivity.statusOf;
-  const activityOf = (id) => withDeepSleep(sessionActivity.statusOf(`dsh:${id}`), `dsh:${id}`, (key) => assignment.issues?.findBySession(key).issue?.deepSleep === true);
+  const activityOf = (id, includeRead) => withDeepSleep(sessionActivity.statusOf(`dsh:${id}`, includeRead), `dsh:${id}`, (key) => assignment.issues?.findBySession(key).issue?.deepSleep === true);
   const acknowledgeRead = sessionActivity.acknowledge;
   assignment.acknowledgeRead = acknowledgeRead;
   assignment.markSessionUnread = sessionActivity.markUnread;
@@ -938,11 +941,49 @@ async function startDashboard(ctx, folder, assignment) {
   const dashboard = createDashboard({ file: join(folder, 'assistant', 'dashboard.json'), engine: GridStackEngine });
   assignment.dashboard = dashboard;
   const api = createDashboardApi({ dashboard });
+  const host = ctx.root ?? ctx;
+  const caches = globalThis[pluginUpdateCache] ??= new WeakMap();
+  const cache = caches.get(host) ?? {};
+  caches.set(host, cache);
+  const updates = createPluginUpdates({
+    // The manager's caller context survives the removal of this plugin.
+    managerOf: () => host.get('pluginManager'), installedVersion: runtimeIdentity.version, cache,
+  });
+  assignment.pluginUpdates = (action, args, exec) => updates.execute(action, args, {
+    wait: true, authorize: (version) => approvePluginUpdate(ctx, exec, version),
+  });
   const disposers = DASHBOARD_ACTIONS.map((action) => registerRoute(ctx, {
     path: `/api/dudu/dashboard/${action}`, methods: ['POST'], requestBody: 'buffered',
     fetch: (request) => api.handle(action, request),
   }));
-  return async () => { for (const dispose of disposers) dispose(); delete assignment.dashboard; };
+  // DSH admits only the owner to exact Connection routes. These actions are separate from the phone page routes.
+  for (const action of PLUGIN_UPDATE_ACTIONS) disposers.push(ctx.connection.fetch.register({
+    path: `/api/dudu/plugin-update/${action}`, methods: ['POST'], requestBody: 'buffered',
+    fetch: async (request) => {
+      const payload = action === 'install' ? await request.json().catch(() => ({})) : {};
+      const result = await updates.execute(action, payload ?? {});
+      return Response.json(result, { headers: { 'cache-control': 'no-store' } });
+    },
+  }));
+  return async () => {
+    for (const dispose of disposers) dispose?.();
+    delete assignment.dashboard;
+    delete assignment.pluginUpdates;
+  };
+}
+
+// Use the same per-call sandbox escalation as DSH's plugin_manager tool.
+async function approvePluginUpdate(ctx, exec, version) {
+  const policy = ctx.get('sandboxPolicy');
+  const sandbox = await ctx.loader?.import('@deepseek-ai/dsh-sandbox');
+  if (!exec?.agent || !policy || typeof sandbox?.approveEscalation !== 'function') {
+    throw Object.assign(new Error('Plugin management approval is unavailable.'), { code: 'unavailable' });
+  }
+  await sandbox.approveEscalation({
+    requestedMode: 'danger-full-access', effectiveMode: policy.resolve({ session: exec.agent.session }).mode,
+    subject: 'plugin management operation', justification: `Update ${DUDU_PACKAGE}@${version} in the current DSH profile.`,
+  }, { approver: ctx.get('approval'), agent: exec.agent, callId: exec.callId, toolName: 'dudu_execute', signal: exec.signal });
+  exec.signal?.throwIfAborted();
 }
 
 async function startTasks(ctx, folder, assignment) {
@@ -1103,14 +1144,14 @@ function startChatHome(ctx, folder, assignment) {
     file: join(folder, 'assistant', 'chat-home.db'),
     issues: (action, body) => step(`home.issues.${action}`, () => assignment.issuesApi?.execute(action, body)),
     assistant: () => assignment.conversation?.state(),
-    activity: (id) => assignment.sessionActivity?.(id),
+    activity: (id, includeRead) => assignment.sessionActivity?.(id, includeRead),
     warm: (ids) => step('home.warm', () => assignment.warmSessionActivity?.(ids)),
     markUnread: (id, source) => assignment.markSessionUnread(id, source),
     acknowledge: (id, position, source) => assignment.acknowledgeRead(id, position, source),
     changed: () => assignment.boardChanged?.(),
     // What the owner said last (home/latest.mjs, home/group.mjs): a list asked with `ownMessages` shows it when it is newer than the agent's last answer.
     mine: (sessionId) => assignment.latest?.mine(sessionId) ?? null,
-    assistantLine: () => assignment.group?.ownLine() ?? null,
+    assistantLine: () => assignment.group?.ownLine({ position: true }) ?? null,
   });
   const handle = createChatHomeApi(home, (action, body) => assignment.issuesApi.execute(action, body));
   // The search page's one request (home/search.mjs): the conversations, the inbox and the tasks, each asked when it is used, as the other halves of the plugin start later than this.
@@ -1226,6 +1267,7 @@ async function startPhoneControl(ctx, config, dshHome, folder, assignment) {
       }),
       collectorNotifications: assignment.collectorNotifications,
       collectorNotificationsEnabled: () => assignment.assistant?.collectors?.dudu.list().collectors?.some((entry) => entry.notify === true) === true,
+      subscribeInbox: (listener) => assignment.issues?.inbox.onChange(listener),
       // The phone's board and Collector: the same commands the desktop interface sends, run for the owner (the issues are opened later than this: asked for when used).
       board: {
         home: chatHome,

@@ -178,13 +178,13 @@ fun DetailScreen(route: Route, state: UiState, model: DuduViewModel) {
         val params = route.params.copyJson().put("id", route.params.nullableString("id") ?: session.id)
         if (section != null) offsets[section]?.let { params.put("${section}Offset", it) }
         val next = model.read("session.${route.name}", params)
-        result = next
+        if (section == null) result = next
         if (route.name in listOf("changes", "diff")) DuduLog.record("conversation.${route.name}.loaded",
             counts = mapOf("rowCount" to if (route.name == "changes") next.rows("files").size.toLong()
                 else next.rows("hunks").sumOf { it.optJSONArray("lines")?.length()?.toLong() ?: 0L }),
             state = if (route.name == "diff")
                 next.optString("kind").takeIf { it in listOf("text", "binary", "oversized") } ?: "unknown" else null)
-        if (route.name == "tool") for (field in listOf("input", "output", "metadata")) {
+        if (route.name == "tool") for (field in listOf("input", "output")) {
             if (section != null && section != field) continue
             val page = next.optJSONObject(field) ?: continue
             texts[field] = (if (section == field) texts[field].orEmpty() else "") + page.optString("text")
@@ -216,17 +216,15 @@ fun DetailScreen(route: Route, state: UiState, model: DuduViewModel) {
         else if (result != null) LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             when (route.name) {
                 "tool" -> {
-                    listOf("input", "output", "metadata").forEach { field ->
-                        if (result != null && (field != "metadata" || !texts[field].isNullOrBlank())) {
-                            item { Text(when (field) { "input" -> w("输入"); "output" -> w("输出"); else -> w("元数据") },
-                                Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 10.dp), fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
-                            item { SelectionContainer {
-                                Text(texts[field].orEmpty().ifEmpty { "—" }, Modifier.padding(horizontal = 20.dp),
-                                    fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp)
-                            } }
-                            if (offsets[field] != null) item { TextButton(onClick = { scope.launch { load(field) } }, enabled = !actions.busy,
-                                modifier = Modifier.fillMaxWidth()) { Text(w("加载更多")) } }
-                        }
+                    listOf("input", "output").forEach { field ->
+                        item { Text(if (field == "input") w("输入") else w("输出"),
+                            Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 10.dp), fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
+                        item { SelectionContainer {
+                            Text(texts[field].orEmpty().ifEmpty { "—" }, Modifier.padding(horizontal = 20.dp),
+                                fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp)
+                        } }
+                        if (offsets[field] != null) item { TextButton(onClick = { scope.launch { load(field) } }, enabled = !actions.busy,
+                            modifier = Modifier.fillMaxWidth()) { Text(w("加载更多")) } }
                     }
                     items(result?.rows("images").orEmpty()) { image -> Attachment(session.id, image, image.optLong("seq"), model) }
                 }

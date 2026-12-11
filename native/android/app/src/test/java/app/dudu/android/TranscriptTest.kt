@@ -7,6 +7,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TranscriptTest {
+    @Test fun watchedChangesMergeWithLateOlderPagesAndReplaceDisjointWindows() {
+        fun entry(id: String, seq: Int) = json("id" to id, "seq" to seq, "type" to "user", "text" to id)
+        val held = json("entries" to JSONArray(listOf(entry("first", 8))),
+            "beforeSeq" to 5, "throughSeq" to 10, "hasMore" to true, "synchronized" to true,
+            "live" to json("id" to "live", "text" to "Writing"))
+        val streamed = json("beforeSeq" to 5, "throughSeq" to 10, "synchronized" to true, "incremental" to true,
+            "live" to json("id" to "live", "textAppend" to " more"))
+        assertEquals("Writing more", mergeTranscript(held, streamed).getJSONObject("live").getString("text"))
+        val reply = entry("reply", 12)
+        val update = json("entries" to JSONArray(listOf(reply)), "beforeSeq" to 5, "throughSeq" to 12,
+            "synchronized" to true, "incremental" to true)
+        val earlier = json("entries" to JSONArray(listOf(entry("earlier", 1), reply)),
+            "beforeSeq" to 1, "throughSeq" to 10, "synchronized" to true)
+        val merged = mergeTranscript(earlier, mergeTranscript(held, update))
+        fun ids(transcript: JSONObject) = transcript.rows("entries").map { it.getString("id") }
+        assertEquals(listOf("earlier", "first", "reply"), ids(merged))
+        assertEquals(listOf("earlier", "first", "reply"), ids(mergeTranscript(merged, update)))
+        assertEquals(1, merged.getInt("beforeSeq"))
+        assertFalse(merged.has("live"))
+        val position = BoardMessagePosition("session", 12, null)
+        fun session(transcript: JSONObject) = Session.parse(json("session" to json("id" to "session"), "transcript" to transcript), "watch")
+        assertFalse(position.isCoveredBy(session(held)))
+        assertTrue(position.isCoveredBy(session(merged)))
+
+        val fresh = json("entries" to JSONArray(listOf(entry("latest", 29))), "beforeSeq" to 25,
+            "throughSeq" to 30, "hasMore" to true, "synchronized" to true)
+        assertEquals(listOf("latest"), ids(mergeTranscript(merged, fresh)))
+        assertEquals(25, mergeTranscript(merged, fresh).getInt("beforeSeq"))
+    }
+
     @Test fun changeCountsSurviveExpiryAndCacheRestoreButNeverFollowAnotherComparison() {
         val counts = json("total" to 2, "added" to 8, "deleted" to 3)
         fun transcript(seq: Int) = json("turns" to JSONArray(listOf(json("turn" to 1, "changesSeq" to seq))))

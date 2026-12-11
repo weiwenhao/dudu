@@ -76,18 +76,42 @@ enum DuduLog {
             record(event, level: "warn", method: method, requestId: requestId, elapsedMs: elapsedMs, code: failure.logCode)
             return
         }
-        let native = error as NSError
-        let domain: String
-        switch native.domain {
-        case NSURLErrorDomain: domain = "url"
-        case NSPOSIXErrorDomain: domain = "posix"
-        case NSOSStatusErrorDomain: domain = "osstatus"
-        default: domain = "other"
-        }
         record(
             event, level: "warn", method: method, requestId: requestId, elapsedMs: elapsedMs,
-            state: "\(domain).\(max(-100_000, min(100_000, native.code)))"
+            state: failureState(error as NSError)
         )
+    }
+
+    /// What the system says about a failed request, as `<domain>.<code>` and, when it recorded one beneath it, the lowest-level error it found: `url.-1004.posix.61` is a refused connection, `posix.65` no
+    /// route to the host, `posix.51` an unreachable network, `osstatus.-9806` a TLS failure (2026-12-10: a bare `url.-1004` could not tell a phone on cellular that was refused from one that had no route).
+    /// Only numbers are read: never the URL, the host, or a word of the error's text. At most 32 characters, which is all that `record` keeps of a state.
+    static func failureState(_ error: NSError) -> String {
+        func name(_ domain: String) -> String? {
+            switch domain {
+            case NSURLErrorDomain: return "url"
+            case NSPOSIXErrorDomain: return "posix"
+            case NSOSStatusErrorDomain: return "osstatus"
+            default: return nil
+            }
+        }
+        func clamped(_ code: Int) -> Int { max(-100_000, min(100_000, code)) }
+        let top = "\(name(error.domain) ?? "other").\(clamped(error.code))"
+        var deepest: String?
+        var level: NSError? = error
+        for _ in 0..<5 {
+            guard let current = level else { break }
+            if current !== error, let named = name(current.domain), named != "url" { deepest = "\(named).\(clamped(current.code))" }
+            // CFNetwork also keeps the error of its stream as two plain numbers: domain 1 is POSIX, 2 is OSStatus.
+            if let domain = current.userInfo["_kCFStreamErrorDomainKey"] as? Int,
+               let code = current.userInfo["_kCFStreamErrorCodeKey"] as? Int {
+                if domain == 1 { deepest = "posix.\(clamped(code))" }
+                if domain == 2 { deepest = "osstatus.\(clamped(code))" }
+            }
+            level = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        guard let deepest, deepest != top else { return top }
+        let joined = "\(top).\(deepest)"
+        return joined.count <= 32 ? joined : top
     }
 
     static func record(

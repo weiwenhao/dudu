@@ -1470,9 +1470,24 @@ window.__ModuleLoader__.load({
         const widgetSource = ui?.createWidgetSource?.(ctx.slots);
         if (widgetSource) ctx.effect(() => () => widgetSource.close());
         if (ui?.installIssueHeader) ui.installIssueHeader(ctx, h);
+        const panelInfo = ctx.layout.panelInfo;
+        const pluginManagerText = ctx.get?.('locale')?.bind?.('pluginManager');
+        const pluginUpdateHost = !window.__DUDU_PAGE__ ? {
+          visible: () => !panelInfo || panelInfo.getSnapshot().activePanelId === PANEL_ID,
+          subscribe: (changed) => {
+            const stopPanel = panelInfo?.subscribe(changed);
+            const stopPlugins = ctx.remote.$on?.('plugin-manager/changed', changed);
+            return () => { stopPanel?.(); stopPlugins?.(); };
+          },
+          followDrag: (control) => followWindowDrag(document, control),
+          message: (key, version) => {
+            const text = pluginManagerText?.(key, { version });
+            return text && text !== key && text !== `pluginManager.${key}` ? text : undefined;
+          },
+        } : null;
         const sessionHeaderSlot = ui?.ISSUE_HEADER_SLOT ?? 'dudu.issue.header.actions';
         const IssuesPage = (props = {}) => h(ui.SlotPage ?? ui.Page, {
-          request, logo: LOGO, actions, petInShell, widgetSource, renderSlot: props.renderSlot,
+          request, logo: LOGO, actions, petInShell, widgetSource, pluginUpdateHost, renderSlot: props.renderSlot,
           ...(!petInShell ? { renderPermission: renderPermission(props) } : {}),
           renderConversation: (reference) => h(props.SessionProvider, { session: reference }, props.renderSlot('dudu.issue.conversation', {})),
           renderSessionHeader: (reference, owner) => h(props.SessionProvider, { session: reference },

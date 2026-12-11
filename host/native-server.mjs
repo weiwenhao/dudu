@@ -5,9 +5,13 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { gzipSync } from 'node:zlib';
+import { ANSWER_LOG_MIN_BYTES } from './answer-log.mjs';
 import { NATIVE_METHODS } from './native-bridge.mjs';
 import { cleanClient, understands } from './native-client.mjs';
 import { NATIVE_PAGE_METHODS } from './native-pages.mjs';
+import { BOARD_MESSAGES, BOARD_SYNC } from './native-board-sync.mjs';
+import { CONVERSATION_SYNC } from './native-conversation-sync.mjs';
 import { videoCover } from './native-video-cover.mjs';
 import { videoByteRange } from './native-videos.mjs';
 
@@ -32,6 +36,8 @@ const DEFAULT_BUFFERED_BYTES = 8 * 1024 * 1024;
 const MAX_EVENTS = 128;
 const MAX_EVENT_BYTES = 8 * 1024 * 1024;
 const MAX_POLL_MS = 25_000;
+const BOARD_UPDATE_WAIT_MS = 2_500;
+const CLIENT_CAPABILITIES = new Set(['lists.push', BOARD_SYNC, BOARD_MESSAGES, CONVERSATION_SYNC]);
 const IDLE_TIMEOUT_MS = 2 * 60_000;
 // A phone that asked this computer for anything within this long is in front of its owner: the App holds an events request open and asks again at once, so one that has gone quiet for longer has
 // been put away (its connection is kept two minutes more). Only a phone that is away is woken by Apple (native-board-wake.mjs); one in front is told on its connection.
@@ -73,17 +79,63 @@ const SAFE_ERRORS = nativeLabels(Object.freeze({
   UPSTREAM_UNAVAILABLE: '桌面服务暂时无法完成此操作。',
 }));
 
+// A phone that comes through Relay pays for every byte (its computer's traffic of the month and its 256 Kbit/s), and what it is sent is JSON text: the board alone is about 85 KB each time it is read.
+// Such an answer is sent gzipped when the phone's request says it takes gzip (URLSession and OkHttp say so by themselves and unpack it by themselves; Relay and nginx hand the header and the
+// coded body on untouched) and the body is worth it. The ordinary addresses, the local network's or the owner's own, are left as they were (docs/relay.md, 「流量」).
+const GZIP_MIN_BYTES = 1024;
+const gzipAnswers = new WeakSet();
+export const acceptsGzip = (header) => typeof header === 'string' && header.split(',').some((part) => {
+  const [coding, ...parameters] = part.trim().toLowerCase().split(';').map((item) => item.trim());
+  if (coding !== 'gzip' && coding !== '*') return false;
+  const weight = parameters.find((item) => item.startsWith('q='));
+  return weight === undefined || Number(weight.slice(2)) > 0;
+});
+
+// Only authenticated RPCs and event polls attach local diagnostics to their replies.
+const answerContexts = new WeakMap();
+const LIST_METHODS = new Set(['board.list', 'inbox.list', 'session.list', 'navigation.get']);
+
+function trafficKind(method, value) {
+  if (value.ok === false) return 'error';
+  if (method === 'events') {
+    if (value.board?.reset === true) return 'board-reset';
+    if (value.board) return 'board-delta';
+    return value.events.length ? 'batch' : 'idle';
+  }
+  if (LIST_METHODS.has(method)) {
+    const result = value.result;
+    if (result?.outcome && result.outcome !== 'success') return 'error';
+    if (result?.unchanged === true) return 'unchanged';
+    if (result?.delta || Array.isArray(result?.patches)) return 'delta';
+    return 'list';
+  }
+}
+
 const reply = (response, status, value) => {
   if (response.writableEnded || response.destroyed) return;
-  const body = Buffer.from(JSON.stringify(value));
-  response.writeHead(status, {
+  let body = Buffer.from(JSON.stringify(value));
+  const raw = body.length;
+  const headers = {
     'cache-control': 'no-store',
-    'content-length': body.length,
     'content-type': 'application/json; charset=utf-8',
     'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',
-  });
+  };
+  if (body.length >= GZIP_MIN_BYTES && gzipAnswers.has(response)) {
+    body = gzipSync(body);
+    headers['content-encoding'] = 'gzip';
+    headers.vary = 'Accept-Encoding';
+  }
+  const context = answerContexts.get(response);
+  if (context?.recordTraffic) {
+    const { method, relay, requestBytes } = context;
+    const entry = { method, kind: trafficKind(method, value), relay, requestBytes, responseBytes: body.length };
+    response.once('finish', () => context.recordTraffic(entry));
+  }
+  headers['content-length'] = body.length;
+  response.writeHead(status, headers);
   response.end(body);
+  if (context?.record && raw >= ANSWER_LOG_MIN_BYTES) context.record({ method: context.method, raw, sent: body.length, relay: context.relay, ms: Date.now() - context.started });
 };
 
 const errorValue = (error) => {
@@ -115,7 +167,7 @@ async function readJson(request, maximumBytes = MAX_REQUEST_BYTES) {
   }
   if (!size) throw new HTTPError(400, 'BAD_REQUEST');
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return { body: JSON.parse(Buffer.concat(chunks).toString('utf8')), bytes: size };
   } catch {
     throw new HTTPError(400, 'BAD_REQUEST');
   }
@@ -197,6 +249,8 @@ export async function createNativeServer({
   prepareVideo,
   readVideoCover = videoCover,
   onDisconnect,
+  prepareEvents,
+  readBoardUpdate,
   httpHandler,
   runRequest = (operation) => operation(),
   // `{ hostId }` while Relay is on, `null` when explicitly off (clears the saved route on phones that declared `relay`), or `undefined` while not yet known / unsupported.
@@ -206,6 +260,8 @@ export async function createNativeServer({
   maxInflightPerClient = 32,
   maxRequestBytes = MAX_REQUEST_BYTES,
   maxBufferedBytes = DEFAULT_BUFFERED_BYTES,
+  // Local large-answer diagnostics and per-method body-byte totals.
+  answerLog = null,
 }) {
   if (!pairingStore || typeof pairingStore.authenticate !== 'function'
     || typeof pairingStore.proof !== 'function' || typeof dispatch !== 'function') {
@@ -252,6 +308,7 @@ export async function createNativeServer({
   // One handler for both listeners: the one the phones' addresses point at, and the one that only this computer hears and Relay's connection is handed on to (`relay` is true there).
   const requestListener = (relay) => (request, response) => {
     const language = request.headers['accept-language'];
+    if (relay && acceptsGzip(request.headers['accept-encoding'])) gzipAnswers.add(response);
     void runRequest(() => withNativeLocale(language, () => handle(request, response, relay)))
       .catch((error) => withNativeLocale(language, () => {
         if (response.writableEnded || response.destroyed) return;
@@ -293,7 +350,7 @@ export async function createNativeServer({
         // A newer snapshot of a watched conversation, and a newer "the board changed", make the one still waiting for the phone's next poll pointless.
         const replaced = topic === 'session.snapshot'
           ? (item) => item.event.topic === topic && item.event.params?.watchId === params?.watchId
-          : topic === 'board.changed' ? (item) => item.event.topic === topic : null;
+          : ['board.changed', 'sessions.changed', 'inbox.changed'].includes(topic) ? (item) => item.event.topic === topic : null;
         if (replaced) {
           const index = connection.events.findIndex(replaced);
           if (index >= 0) {
@@ -313,35 +370,50 @@ export async function createNativeServer({
         for (const wake of connection.eventWaiters) wake();
         connection.eventWaiters.clear();
       },
-      async waitEvents(cursor, waitMs, signal) {
+      async waitEvents(cursor, waitMs, signal, prepare, collectBoard, conversationCursor) {
         if (connection.polling) throw new HTTPError(409, 'TOO_MANY_REQUESTS');
         connection.polling = true;
         try {
+          const until = Date.now() + waitMs;
           const collect = () => ({
             cursor: connection.eventSequence,
             events: connection.events.filter((entry) => entry.event.id > cursor).map((entry) => entry.event),
           });
+          let board = collectBoard ? await collectBoard() : null;
+          const currentConversation = () => conversationCursor?.startsWith(`${connection.nativeConversationSync?.watchId}:`);
+          const collectConversation = () => currentConversation() ? connection.nativeConversationSync?.poll(conversationCursor) : null;
+          let conversation = collectConversation();
           let result = collect();
-          if (result.events.length || connection.closed || waitMs === 0) return result;
-          let wake;
-          const changed = new Promise((resolve) => {
-            wake = resolve;
-            connection.eventWaiters.add(wake);
-          });
-          let timer;
-          const timeout = new Promise((resolve) => {
-            timer = setTimeout(resolve, waitMs);
-            timer.unref?.();
-          });
-          const aborted = new Promise((resolve) => {
-            if (signal.aborted) resolve();
-            else signal.addEventListener('abort', resolve, { once: true });
-          });
-          await Promise.race([changed, timeout, aborted]);
-          clearTimeout(timer);
-          connection.eventWaiters.delete(wake);
-          result = collect();
-          return result;
+          const interval = collectBoard ? Math.max(0, until - Date.now()) : waitMs;
+          // Once a watch exists, let an in-flight initial response install its
+          // cursor promptly even if this poll started without it.
+          const remaining = connection.nativeConversationSync && !currentConversation() ? Math.min(1_000, interval) : interval;
+          if (!board && !conversation && !result.events.length && !connection.closed && !signal.aborted && remaining > 0) {
+            let wake;
+            const changed = new Promise((resolve) => {
+              wake = resolve;
+              connection.eventWaiters.add(wake);
+            });
+            let timer;
+            const timeout = new Promise((resolve) => {
+              timer = setTimeout(resolve, remaining);
+              timer.unref?.();
+            });
+            const aborted = new Promise((resolve) => {
+              if (signal.aborted) resolve();
+              else signal.addEventListener('abort', resolve, { once: true });
+            });
+            await Promise.race([changed, timeout, aborted]);
+            clearTimeout(timer);
+            connection.eventWaiters.delete(wake);
+            if (collectBoard && !signal.aborted && !connection.closed) board = await collectBoard();
+            conversation = collectConversation();
+            result = collect();
+          }
+          if (prepare && result.events.length && !signal.aborted && !connection.closed) {
+            result.events = await prepare(connection, result.events, signal);
+          }
+          return { ...result, ...(board ? { board } : {}), ...(conversation ? { conversation } : {}) };
         } finally {
           connection.polling = false;
         }
@@ -388,6 +460,21 @@ export async function createNativeServer({
     catch { throw new HTTPError(503, 'UPSTREAM_UNAVAILABLE'); }
     if (!deviceId) throw new HTTPError(401, 'AUTH_FAILED');
     return deviceId;
+  }
+
+  async function boardUpdate(connection, cursor) {
+    let timer;
+    try {
+      const deadline = new Promise((resolve) => {
+        timer = setTimeout(resolve, BOARD_UPDATE_WAIT_MS, null);
+        timer.unref?.();
+      });
+      return await Promise.race([readBoardUpdate(connection, cursor), deadline]);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function streamVideo(request, response, ticket) {
@@ -469,7 +556,7 @@ export async function createNativeServer({
 
     if (url.pathname === ROUTES.probe) {
       if (request.method !== 'POST') throw new HTTPError(405, 'METHOD_NOT_ALLOWED');
-      const body = await readJson(request, MAX_PREAUTH_BYTES);
+      const { body } = await readJson(request, MAX_PREAUTH_BYTES);
       if (!isRecord(body) || typeof body.nonce !== 'string' || !NONCE.test(body.nonce)) {
         throw new HTTPError(400, 'BAD_REQUEST');
       }
@@ -496,7 +583,7 @@ export async function createNativeServer({
         throw new HTTPError(429, 'TOO_MANY_REQUESTS');
       }
       // What the app says about itself, if it says anything: an app that predates this sends no body at all (see native-client.mjs).
-      const declared = await readJson(request, MAX_PREAUTH_BYTES).catch(() => ({}));
+      const { body: declared } = await readJson(request, MAX_PREAUTH_BYTES).catch(() => ({ body: {} }));
       await closeConnection(connections.get(deviceId));
       const clientName = request.headers['x-dudu-client'] === 'android' ? 'Android' : 'iPhone';
       const connection = makeConnection(deviceId, clientName);
@@ -511,7 +598,7 @@ export async function createNativeServer({
       const relayRoute = knowsRelay ? relayInfo() : undefined;
       reply(response, 200, {
         type: 'ready', protocol: 1, computer: readyComputer, deviceId,
-        capabilities: ['session.watch', 'attachment.image', ...capabilities],
+        capabilities: ['session.watch', 'attachment.image', ...capabilities.filter((name) => !CLIENT_CAPABILITIES.has(name) || understands(connection.client, name))],
         ...(restricted && knowsRelay ? { textOnly: true } : {}),
         ...(relayImages && knowsRelay && understands(connection.client, 'relay.images') ? { relayImages: true } : {}),
         ...(relayRoute?.hostId ? { relay: relayRoute } : {}),
@@ -534,15 +621,26 @@ export async function createNativeServer({
       // A reconfigured tunnel can reconnect between polls. Refresh the phone's ready flags.
       if (relay && connection.viaRelay && connection.relayMode !== relayMode) throw new HTTPError(409, 'DISCONNECTED');
       touchConnection(connection);
-      const body = await readJson(request, MAX_PREAUTH_BYTES);
+      const { body, bytes: requestBytes } = await readJson(request, MAX_PREAUTH_BYTES);
       if (!isRecord(body) || !Number.isSafeInteger(body.cursor) || body.cursor < 0
         || !Number.isSafeInteger(body.waitMs) || body.waitMs < 0 || body.waitMs > MAX_POLL_MS) {
         throw new HTTPError(400, 'BAD_REQUEST');
       }
+      const boardCursor = readBoardUpdate && understands(connection.client, BOARD_SYNC) ? body.boardCursor : undefined;
+      if (boardCursor !== undefined && (typeof boardCursor !== 'string' || !boardCursor || boardCursor.length > 128)) {
+        throw new HTTPError(400, 'BAD_REQUEST');
+      }
+      const conversationCursor = understands(connection.client, CONVERSATION_SYNC) ? body.conversationCursor : undefined;
+      if (conversationCursor !== undefined && (typeof conversationCursor !== 'string' || conversationCursor.length > 64
+        || !conversationCursor.includes(':'))) throw new HTTPError(400, 'BAD_REQUEST');
+      if (answerLog?.recordTraffic) {
+        answerContexts.set(response, { method: 'events', relay, requestBytes, recordTraffic: answerLog.recordTraffic });
+      }
       const abort = new AbortController();
       response.once('close', () => abort.abort());
       request.once('aborted', () => abort.abort());
-      const result = await connection.waitEvents(body.cursor, body.waitMs, abort.signal);
+      const collectBoard = boardCursor === undefined ? undefined : () => boardUpdate(connection, boardCursor);
+      const result = await connection.waitEvents(body.cursor, body.waitMs, abort.signal, prepareEvents, collectBoard, conversationCursor);
       if (!response.destroyed) reply(response, 200, result);
       return;
     }
@@ -590,7 +688,7 @@ export async function createNativeServer({
           reply(response, 200, { id, ok: true, result });
         } else if (url.pathname === ROUTES.video) {
           if (typeof openVideo !== 'function') throw new HTTPError(400, 'UNSUPPORTED');
-          const params = await readJson(request, MAX_PREAUTH_BYTES);
+          const { body: params } = await readJson(request, MAX_PREAUTH_BYTES);
           if (!isRecord(params)) throw new HTTPError(400, 'BAD_REQUEST');
           const video = await openVideo(params, connection, abort.signal);
           response.writeHead(200, {
@@ -608,7 +706,7 @@ export async function createNativeServer({
           await pipeline(Readable.from(data), response, { signal: abort.signal });
         } else {
           if (typeof prepareVideo !== 'function') throw new HTTPError(400, 'UNSUPPORTED');
-          const params = await readJson(request, MAX_PREAUTH_BYTES);
+          const { body: params } = await readJson(request, MAX_PREAUTH_BYTES);
           if (!isRecord(params)) throw new HTTPError(400, 'BAD_REQUEST');
           const cover = url.pathname === ROUTES.videoCover;
           const watchGeneration = connection.watchGeneration;
@@ -654,10 +752,17 @@ export async function createNativeServer({
       if (!connection || connection.closed) throw new HTTPError(409, 'DISCONNECTED');
       touchConnection(connection);
       const restrictedRPC = restricted || (connection.viaRelay && connection.relayMode !== 'full');
-      const body = await readJson(request, restrictedRPC && !relayImages ? Math.min(maxRequestBytes, RELAY_MAX_REQUEST_BYTES) : maxRequestBytes);
+      const { body, bytes: requestBytes } = await readJson(request, restrictedRPC && !relayImages ? Math.min(maxRequestBytes, RELAY_MAX_REQUEST_BYTES) : maxRequestBytes);
       if (!isRecord(body) || typeof body.id !== 'string' || !REQUEST_ID.test(body.id)
         || typeof body.method !== 'string' || !isRecord(body.params)) {
         throw new HTTPError(400, 'BAD_REQUEST');
+      }
+      const known = methods.has(body.method);
+      if (known && answerLog) {
+        answerContexts.set(response, {
+          method: body.method, relay, requestBytes,
+          record: answerLog.record, recordTraffic: answerLog.recordTraffic, started: Date.now(),
+        });
       }
       if (connection.inFlight.has(body.id)) {
         reply(response, 200, {
@@ -666,13 +771,15 @@ export async function createNativeServer({
         });
         return;
       }
-      if (!methods.has(body.method)) {
+      if (!known) {
         reply(response, 200, {
           id: body.id, ok: false,
           error: { code: 'METHOD_NOT_ALLOWED', message: SAFE_ERRORS.METHOD_NOT_ALLOWED },
         });
         return;
       }
+      // Only a recognized API name may be forwarded to the Relay log.
+      response.setHeader('x-dudu-rpc', body.method);
       if (restrictedRPC && refusesRelayRPC(body.method, body.params, relayImages)) {
         reply(response, 200, {
           id: body.id, ok: false,
@@ -723,6 +830,11 @@ export async function createNativeServer({
         if (!connection.closed && connection.authenticated && accepts(connection)) connection.sendEvent(topic, params);
       }
     },
+    wakeBoardPolls() {
+      for (const connection of connections.values()) {
+        if (!connection.closed && understands(connection.client, BOARD_SYNC)) connection.wakeEvents();
+      }
+    },
     /**
      * The listener that only this computer hears (127.0.0.1, a port of the system's choosing), for what Relay's connection hands on. It is opened when Relay is switched on and
      * resolves to its port. Nothing else dials it, and it serves nothing but the phone's native API.
@@ -759,6 +871,7 @@ export async function createNativeServer({
         new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
         new Promise((resolve) => (relayServer ? relayServer.close(() => resolve()) : resolve())),
       ]);
+      await answerLog?.flush?.();
     },
   };
 }

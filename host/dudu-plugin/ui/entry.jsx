@@ -68,7 +68,7 @@ export function Page(props) {
   return <SessionReturnProvider expansion={props.actions?.sessionExpansion}><PanelPage {...props} /></SessionReturnProvider>;
 }
 
-function PanelPage({ request, logo, actions = {}, renderConversation, renderSessionHeader, renderPermission, petInShell = false, registry = DIRECT_REGISTRY }) {
+function PanelPage({ request, logo, actions = {}, renderConversation, renderSessionHeader, renderPermission, petInShell = false, registry = DIRECT_REGISTRY, pluginUpdateHost }) {
   useSyncExternalStore(subscribeLocale, getLocale);
   useSyncExternalStore(subscribeWorkflow, workflowRevision);
   useEffect(() => {
@@ -130,7 +130,8 @@ function PanelPage({ request, logo, actions = {}, renderConversation, renderSess
             <IssueDetail request={request} id={route.id} ids={route.ids} logo={logo} onBack={backToDashboard} onOpen={openIssue}
               openSession={issue => openIssueSession(issue, { returnToDudu: true })} previewSession={setPreviewIssue} />
           ) : (
-            <Dashboard key={version} request={request} registry={registry} onSettings={() => setSettings(true)} onSessions={() => setSessions(true)} onTasks={() => setTasks(true)} />
+            <Dashboard key={version} request={request} registry={registry} pluginUpdateHost={pluginUpdateHost}
+              onSettings={() => setSettings(true)} onSessions={() => setSessions(true)} onTasks={() => setTasks(true)} />
           )}
           <SessionsDialog open={sessions} onOpenChange={setSessions} />
           <TasksDialog open={Boolean(tasks)} initialTaskId={typeof tasks === 'string' ? tasks : null} onOpenChange={setTasks} onConversation={async () => {

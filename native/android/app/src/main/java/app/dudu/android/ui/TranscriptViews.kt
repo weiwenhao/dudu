@@ -310,7 +310,7 @@ internal fun ToolCallRow(call: JSONObject, session: Session, open: (JSONObject) 
     val reference = session.transcript?.optJSONObject("tools")?.optJSONObject(call.optString("id"))
     val status = reference?.nullableString("status") ?: call.nullableString("status")
     val color = if (status == "error") MaterialTheme.colorScheme.error else chatTertiary()
-    val seq = reference?.optLong("seq", -1) ?: call.optLong("seq", -1)
+    val seq = reference?.optLong("seq", -1)?.takeIf { it >= 0 } ?: call.optLong("seq", -1)
     Row(Modifier.fillMaxWidth().heightIn(min = 24.dp).testTag("chat-process-call")
         .clickable(enabled = seq >= 0 && !session.cached, role = Role.Button) { open(call) },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

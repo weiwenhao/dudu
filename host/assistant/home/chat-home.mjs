@@ -30,21 +30,34 @@ export function createChatHome({ file, issues, assistant, activity, warm, markUn
 
   const safely = (read) => { try { return read(); } catch { return null; } };
 
-  function conversation(id, sessionId, title, issue, pinned, ownMessages = false) {
-    const state = sessionId ? activity(sessionId) : null;
+  function conversation(id, sessionId, title, issue, pinned, ownMessages, messagePositions, messageRecords) {
+    const state = sessionId ? activity(sessionId, messageRecords) : null;
     const attention = state?.attention;
     let preview = attention?.preview ?? '';
     let receivedAt = attention?.messageAt ?? 0;
+    let previewSeq = attention?.messageSeq ?? (attention?.kind === 'message' ? attention.seq : undefined);
+    let previewEntryId;
     if (ownMessages) {
       // The row is the newest message of either side. The time, and so the place of the row in the list, follow it; the red dot does not: it is the answer's (`unread` below).
-      const said = [sessionId ? safely(() => mine(sessionId)) : null, id === 'assistant' ? safely(assistantLine) : null]
+      const own = (messagePositions ? attention?.ownMessage : null) ?? (sessionId ? safely(() => mine(sessionId)) : null);
+      const said = [own, id === 'assistant' ? safely(assistantLine) : null]
         .filter((line) => line && Number.isFinite(line.at)).sort((a, b) => b.at - a.at)[0];
       const text = said ? oneLine(said.text) : '';
-      if (text && said.at > receivedAt) { preview = text; receivedAt = said.at; }
+      const newer = said && (messagePositions && Number.isSafeInteger(said.seq) && Number.isSafeInteger(previewSeq)
+        ? said.seq > previewSeq : said.at > receivedAt);
+      if (text && newer) {
+        preview = text;
+        receivedAt = said.at;
+        previewSeq = said.seq;
+        previewEntryId = said.entryId;
+      }
     }
     return {
       id, title, sessionId, ...(issue ? { issue } : {}),
       preview, receivedAt,
+      ...(messagePositions && Number.isSafeInteger(previewSeq) && previewSeq >= 0 ? { previewSeq } : {}),
+      ...(messagePositions && previewEntryId ? { previewEntryId } : {}),
+      ...(messageRecords && state?.messageRead ? { messageRead: state.messageRead } : {}),
       sessionState: state?.sessionState ?? 'idle', deepSleep: state?.deepSleep === true,
       unread: state?.unread === true, readSeq: attention?.seq ?? -1, pinned: pinned.has(id),
     };
@@ -62,7 +75,7 @@ export function createChatHome({ file, issues, assistant, activity, warm, markUn
 
   return {
     isPinned: (target) => Boolean(readPin.get(target)),
-    async list(tab, row, filter, { includeStatuses = false, includePinnedConversations = false, ownMessages = false } = {}) {
+    async list(tab, row, filter, { includeStatuses = false, includePinnedConversations = false, ownMessages = false, messagePositions = false, messageRecords = false } = {}) {
       const { items: all, statuses } = await listIssueSnapshot(issues);
       const assistantId = assistant()?.sessionId ?? null; // Never create/start Dudu while listing.
       await warm([...new Set([...all.map(sessionOf), assistantId].filter(Boolean))]);
@@ -70,8 +83,8 @@ export function createChatHome({ file, issues, assistant, activity, warm, markUn
       const pinned = pins();
       const included = filter && Object.keys(filter).length
         ? new Set((await listAllIssues(issues, { filter })).map((issue) => issue.id)) : null;
-      const entries = all.map((issue) => conversation(`issue:${issue.id}`, sessionOf(issue), issue.title, row(issue), pinned, ownMessages));
-      const dudu = conversation('assistant', assistantId, '嘟嘟', null, pinned, ownMessages);
+      const entries = all.map((issue) => conversation(`issue:${issue.id}`, sessionOf(issue), issue.title, row(issue), pinned, ownMessages, messagePositions, messageRecords));
+      const dudu = conversation('assistant', assistantId, '嘟嘟', null, pinned, ownMessages, messagePositions, messageRecords);
       // Count conversations, once per session, across every scope, including offscreen rows.
       const unread = new Set([...entries, dudu].filter((entry) => entry.unread && entry.sessionId).map((entry) => entry.sessionId)).size;
       const filtersAssistant = Object.keys(filter ?? {}).some((key) => key !== 'completedFrom');

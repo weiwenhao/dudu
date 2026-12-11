@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { getHeapStatistics } from 'node:v8';
 import { listClaudeSessions, readClaudeSummary } from './claude-store.mjs';
 import { readClaudeHistory } from './claude-history.mjs';
+import { findClaudeAnchor, TAIL_LIMIT } from './claude-anchor.mjs';
 import { listCodexThreads, readCodexThread, readCodexThreads, readCodexThreadTail } from './codex-store.mjs';
 import { codexHistory } from './codex-history.mjs';
 import { readCodexMetrics } from './codex-metrics.mjs';
@@ -38,6 +39,8 @@ const HISTORY_KEPT_CHARS = 6 * 1024 * 1024;
 // (reading it, and the DSH session it was loaded into, takes seconds and hundreds of megabytes each time). A compressed rollout counts for what it holds.
 const HUGE_BYTES = 128 * 1024 * 1024;
 const HUGE_SYNC_EVERY = 10 * 60_000;
+// A large transcript that cannot be synchronized from its end (see readClaudeSince) is not tried again for this long (an hour: each try reads the whole DSH session, about 1.2 GB of heap for 350 MB).
+const HUGE_REFUSE_FOR = 60 * 60_000;
 const COMPRESSED_RATIO = 6;
 // A session that is not in the list is looked for in a fresh listing at most this often (a listing starts a Codex program and reads every transcript that changed).
 const LOOKUP_EVERY = 2 * 60_000;
@@ -155,7 +158,7 @@ export function metadataWeight(session, term) {
 export const termsOf = (query) => lower(query).split(/\s+/).filter(Boolean);
 
 // `attachments()` is DSH's attachment store (it may be absent): the pictures a person pasted into a session are kept there when it is loaded.
-export function createNativeSessions({ sources, persistence, workspaces, attachments = () => undefined, controller = () => undefined, query = () => undefined, agents = () => undefined, rebind, onHistoryAppended, links, claude = {}, cacheFile, diagnostics, now = Date.now }) {
+export function createNativeSessions({ sources, persistence, workspaces, attachments = () => undefined, controller = () => undefined, query = () => undefined, agents = () => undefined, rebind, onHistoryAppended, links, claude = {}, cacheFile, diagnostics, now = Date.now, hugeBytes = HUGE_BYTES }) {
   const claudeCache = new Map();
   const content = createCachedContentIndex({ file: cacheFile });
   let listed;                // { at, sessions, providers }
@@ -189,6 +192,14 @@ export function createNativeSessions({ sources, persistence, workspaces, attachm
   const previewPriorities = new Map();
   const previewWorkers = new Set();
   const checked = new Map();
+  // The log says a thing once per reason and key, at most every WARN_EVERY (the panel asks every few seconds).
+  const logged = new Map();
+  function sayOnce(key, message) {
+    if (now() - (logged.get(key) ?? -Infinity) < WARN_EVERY) return;
+    logged.set(key, now());
+    if (logged.size > MAX_LIMIT) logged.delete(logged.keys().next().value);
+    console.warn(message);
+  }
   const putOff = new Map(); // DSH session id -> { stamp, until }: the transcript as it was when its synchronization was put off, and when it may be tried again
   const unlinked = new Map();
   const lookedFor = new Map(); // key -> when it was last looked for in a fresh listing and was not there
@@ -206,8 +217,8 @@ export function createNativeSessions({ sources, persistence, workspaces, attachm
   }
   /** Whether a conversation is too long to be read whole in the background (see HUGE_BYTES). */
   async function isHuge(session) {
-    if (session.provider === 'codex') return (await rolloutBytes(session)) >= HUGE_BYTES;
-    return (session.size ?? 0) >= HUGE_BYTES;
+    if (session.provider === 'codex') return (await rolloutBytes(session)) >= hugeBytes;
+    return (session.size ?? 0) >= hugeBytes;
   }
   let heapSaidAt = -Infinity;
   const heapWatch = setInterval(() => {
@@ -571,12 +582,44 @@ export function createNativeSessions({ sources, persistence, workspaces, attachm
       if ((source.id === 'claude' || STORES.has(source.id)) && history.turns.some((turn) => turn.pictures)) {
         try {
           read = source.id === 'claude'
-            ? await readClaudeHistory({ file: summary.file, id: summary.id, images: true })
+            ? await readClaudeHistory({ file: summary.file, id: summary.id, images: true, ...(history.partial ? { from: history.from } : {}) })
             : await STORES.get(source.id).history(summary, { images: true });
         } catch { /* the words load without them */ }
       }
       return await keepImages(read, { attachments: attachments() });
     } catch { return history; }
+  }
+
+  // The end of a large linked Claude transcript (2026-12-11): DSH's own log names the last message it imported (its id is the native uuid), that message is searched for
+  // from the end of the transcript, with a limit (claude-anchor.mjs), and only what follows it is read. A refusal says why and is returned as `message`.
+  async function readClaudeSince({ existing, source, summary }) {
+    const services = { controller: controller(), query: query() };
+    const megabytes = (bytes) => Math.round(bytes / 1048576);
+    const label = `session ${existing}, transcript ${megabytes(summary.size ?? 0)} MB`;
+    if (!canReadSessionHistory(services)) return { reason: 'unsupported', message: `Claude sync skipped (${label}): DSH cannot read the session's history here. The transcript is not read whole.` };
+    const prefix = `dudu-native:${source.route}:${summary.id}:`;
+    const dsh = await readSessionHistory(services, existing);
+    let uuid;
+    for (const event of dsh.events) {
+      if (event.type === 'user/message' && typeof event.data?.id === 'string' && event.data.id.startsWith(prefix)) uuid = event.data.id.slice(prefix.length);
+    }
+    if (!uuid) return { reason: 'no-imported-message', message: `Claude sync skipped (${label}): no message of this conversation is recorded in the DSH session. The transcript is not read whole.` };
+    const began = now();
+    const anchor = await findClaudeAnchor({ file: summary.file, uuid });
+    if (!anchor.found) {
+      return { reason: anchor.reason, message: `Claude sync skipped (${label}): the last imported message (${uuid}) is not in the last ${megabytes(TAIL_LIMIT)} MB of the transcript (${anchor.reason}, searched ${megabytes(anchor.scanned)} MB). The transcript is not read whole.` };
+    }
+    const length = (await stat(summary.file)).size;
+    if (length - anchor.offset > TAIL_LIMIT) {
+      return { reason: 'too-far-behind', message: `Claude sync skipped (${label}): ${megabytes(length - anchor.offset)} MB of conversation came after the last imported message, more than ${megabytes(TAIL_LIMIT)} MB is not read at once.` };
+    }
+    try {
+      const history = await readClaudeHistory({ file: summary.file, id: summary.id, from: anchor.offset });
+      return { history, found: anchor, length, searched: megabytes(anchor.scanned), elapsed: now() - began };
+    } catch (error) {
+      if (error?.code !== 'CLAUDE_REWIND_OUTSIDE') throw error;
+      return { reason: 'rewind-outside', message: `Claude sync skipped (${label}): the conversation rewinds to a message before the part that was read. Not synchronized, the transcript is not read whole.` };
+    }
   }
 
   async function loadOnce({ provider, id, syncOnly = false, fresh = true, foreground = false }) {
@@ -633,7 +676,17 @@ export function createNativeSessions({ sources, persistence, workspaces, attachm
       if (!fresh && last && now() - last.at < last.wait) return { sessionId: existing, reused: true, updated: false, deferred: true, title: summary.title };
     }
     const began = now();
-    const history = await readHistory(source, summary, fresh, syncOnly);
+    if (!existing && source.id === 'claude' && (summary.size ?? 0) >= hugeBytes) {
+      sayOnce(`cold:${summary.id}`, `[dudu] Importing a large Claude transcript (${Math.round((summary.size ?? 0) / 1048576)} MB) reads all of it: ${summary.id}`);
+    }
+    // A linked large Claude transcript is synchronized from its end (see readClaudeSince): nothing before the last message DSH has is read.
+    const since = existing && source.id === 'claude' && (summary.size ?? 0) >= hugeBytes ? await readClaudeSince({ existing, source, summary }) : undefined;
+    if (since && !since.history) {
+      sayOnce(`refused:${existing}:${since.reason}`, `[dudu] ${since.message}`);
+      putOff.set(existing, { stamp, until: now() + HUGE_REFUSE_FOR });
+      return { sessionId: existing, reused: true, updated: false, deferred: true, reason: since.reason };
+    }
+    const history = since ? since.history : await readHistory(source, summary, fresh, syncOnly);
     if (syncOnly && existing) {
       const wait = Math.min(5 * 60_000, (now() - began) * (foreground ? 6 : 30));
       syncRead.set(existing, { at: now(), wait: !foreground && await isHuge(summary) ? Math.max(wait, HUGE_SYNC_EVERY) : wait });
@@ -651,6 +704,11 @@ export function createNativeSessions({ sources, persistence, workspaces, attachm
       }
       const result = await synchronize({ sessionId: existing, history: withImages, route: source.route,
         checkpoint: async () => remember(existing, withImages, await capture(existing, withImages)) });
+      if (since) {
+        sayOnce(`read:${existing}:${stamp}`, `[dudu] Claude sync of a large transcript (${Math.round((summary.size ?? 0) / 1048576)} MB, session ${existing}): ` +
+          `searched ${since.searched} MB from the end for the last imported message, read ${Math.round((since.length - since.found.offset) / 1048576)} MB after it ` +
+          `(${history.turns.length} turns), ${result.deferred ? `put off (${result.reason})` : result.updated ? 'wrote new messages' : 'nothing new to write'}, ${since.elapsed} ms.`);
+      }
       if (!result.deferred) { checked.set(existing, stamp); putOff.delete(existing); } else putOff.set(existing, { stamp, until: now() + (PUT_OFF_FOR[result.reason] ?? PUT_OFF_FOR.busy) });
       return { sessionId: existing, reused: true, title: summary.title, ...result };
     }

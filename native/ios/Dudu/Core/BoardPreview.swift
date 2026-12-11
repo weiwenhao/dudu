@@ -29,6 +29,7 @@ actor BoardPreviewPreparation {
     func prepare(_ rows: [BoardConversation]) -> [BoardConversation] {
         rows.map { row in
             var row = row
+            row.projectMessages()
             let raw = row.preview
             if let value = cached[raw] {
                 row.preview = value

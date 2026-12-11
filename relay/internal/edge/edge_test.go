@@ -1,9 +1,12 @@
 package edge_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -441,6 +444,65 @@ func TestClientIP(t *testing.T) {
 		}
 		if got := edge.ClientOf(req, edge.DefaultTrustedProxies).Key; got != c.want {
 			t.Errorf("%s with X-Forwarded-For %q: %s, want %s", c.remote, c.xff, got, c.want)
+		}
+	}
+}
+
+// A gzipped answer is the computer's own business: Relay hands Accept-Encoding to the computer, and the coded body with its Content-Encoding and Vary back to the phone, byte for byte
+// (docs/relay.md, 「流量」); what it counts as traffic is the coded body, which is what the phone is sent.
+func TestCodedAnswerPassesThroughByteForByte(t *testing.T) {
+	coded := append([]byte{0x1f, 0x8b, 0x08, 0x00}, bytes.Repeat([]byte{0xa5}, 300)...) // bytes that Relay must not look into
+	computer := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Length", strconv.Itoa(len(coded)))
+		_, _ = w.Write(coded)
+	})
+	tunnels := fakeTunnels{hostA: {handler: computer}}
+	hr := newHarness(edge.ModeText, nil, tunnels)
+	rec := hr.do(request{host: hostA, target: "/api/v1/request", header: merge(bearer, hdr("Accept-Encoding", "gzip, deflate, br"))})
+	mustPass(t, rec, 200)
+	if got := tunnels[hostA].last().Header.Get("Accept-Encoding"); got != "gzip, deflate, br" {
+		t.Fatalf("the computer was sent Accept-Encoding %q", got)
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" || rec.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("the phone was sent Content-Encoding %q and Vary %q", rec.Header().Get("Content-Encoding"), rec.Header().Get("Vary"))
+	}
+	if !bytes.Equal(rec.Body.Bytes(), coded) {
+		t.Fatal("the coded body was changed on the way")
+	}
+	if got := hr.h.Stats().BytesToPhone; got != uint64(len(coded)) {
+		t.Fatalf("Relay counted %d bytes to the phone, the coded body is %d", got, len(coded))
+	}
+}
+
+// The log line names the call that was answered (`rpc=session.list`) when the computer says so in X-Dudu-Rpc, so that the traffic can be told by call; only a name of the app's own shape is taken, and the
+// header is not passed on to the phone.
+func TestLogLineNamesTheCallTheComputerSays(t *testing.T) {
+	var logged bytes.Buffer
+	testLog = slog.New(slog.NewTextHandler(&logged, nil))
+	t.Cleanup(func() { testLog = nil })
+	rpc := "session.list"
+	computer := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Dudu-Rpc", rpc)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	hr := newHarness(edge.ModeText, nil, fakeTunnels{hostA: {handler: computer}})
+	rec := hr.do(request{host: hostA, target: "/api/v1/request", header: bearer})
+	mustPass(t, rec, 200)
+	if rec.Header().Get("X-Dudu-Rpc") != "" {
+		t.Fatal("the name of the call is for the log, the phone is not sent it")
+	}
+	if !strings.Contains(logged.String(), "rpc=session.list") {
+		t.Fatalf("the log line does not name the call: %s", logged.String())
+	}
+	for _, bad := range []string{"Session.List", "a b", "x\nlevel=ERROR", strings.Repeat("a", 49), "1abc", ""} {
+		logged.Reset()
+		rpc = bad
+		mustPass(t, hr.do(request{host: hostA, target: "/api/v1/request", header: bearer}), 200)
+		if strings.Contains(logged.String(), "rpc=") {
+			t.Fatalf("a name of the wrong shape (%q) was taken: %s", bad, logged.String())
 		}
 	}
 }

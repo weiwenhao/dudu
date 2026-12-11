@@ -263,7 +263,8 @@ again. Rolling back to a server from before enrollment reopens registration.
   To back it up, copy the directory with Relay stopped or use `sqlite3 relay.db ".backup backup.db"`.
   Restore it on migration so registered computers, including those from closed batches, can reconnect.
 - Logs are counts only: a short hash of the hostId, the kind of path (`api`, `probe`, `ui`…), the status,
-  bytes each way and the time taken. Never a path, a query, a header, a body, a token or an address.
+  bytes each way and the time taken, and, when the computer names the call it answered in `X-Dudu-Rpc`, that name (`rpc=session.list`; only a name of the shape `[a-z][a-z0-9._-]{0,47}` is taken, and the
+  header is not passed on to the phone). Never a path, a query, any other header, a body, a token or an address.
   Addresses live in memory for limits and in the ban list when banned. Compose rotates logs by size (up to seven 20 MB files).
 - Monthly metered bytes are keyed by full hostId. Administrators on bookprd can look up any ID and sample its average payload bandwidth.
   [Traffic by computer](deploy/bookprd/README.md#traffic-by-computer)

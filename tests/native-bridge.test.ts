@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { applyListDelta } from '../host/native-list-delta.mjs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -255,6 +256,22 @@ test('assistant model changes use its own selector and reselecting a model prese
   assert.equal(calls.filter(({ endpoint }) => endpoint === 'session/selectModel').length, 1);
 });
 
+test('a phone that declared catalog.version is answered the model catalog with its version, and "unchanged" while it holds that version', async () => {
+  const { bridge } = makeHarness({
+    responses: {
+      'session/modelCatalog': { groups: [{ id: 'deepseek-official', name: 'API', models: [{ id: 'flash', name: 'Flash' }] }] },
+    },
+  });
+  const client = { capabilities: ['catalog.version'] };
+  const first: any = await bridge.dispatch('catalog.get', {}, { client });
+  assert.equal(typeof first.version, 'string');
+  assert.equal(first.models.length, 1);
+  assert.deepEqual(await bridge.dispatch('catalog.get', { known: first.version }, { client }), { unchanged: true, version: first.version });
+  const plain: any = await bridge.dispatch('catalog.get', { known: first.version }, {});
+  assert.equal(plain.version, undefined, 'a phone that declared nothing is sent the catalog as before');
+  assert.equal(plain.models.length, 1);
+});
+
 test('the model catalog retains each configured source when model names and local ids coincide', async () => {
   const { bridge, calls } = makeHarness({
     responses: {
@@ -415,6 +432,89 @@ test('native session search uses DSH content search and returns bounded visible 
   assert.equal(result.hasMore, true);
   assert.deepEqual(calls.find((call) => call.endpoint === 'session/search')?.args, [{ query: '长按说话' }]);
   assert.equal(calls.some((call) => ['session/follow', 'session/prompt'].includes(call.endpoint)), false);
+});
+
+test('a phone that declared sessions.version is told the version of the session list and is not sent the same list twice; any other phone gets the array as always', async () => {
+  const rows = [
+    { sessionId: 'a', title: '一', providerId: 'claude', updatedAt: 1 },
+    { sessionId: 'b', title: '二', providerId: 'codex', updatedAt: 2 },
+  ];
+  const { bridge } = makeHarness({ rows });
+  const modern = { authenticated: true, deviceId: 'd', closed: false, client: { platform: 'ios', capabilities: ['sessions.version'] } } as any;
+
+  // An app that declared nothing (App Store build 143) gets the array it always did, whatever it sends.
+  const plain: any = await bridge.dispatch('session.list', { known: 'whatever' }, {});
+  assert.ok(Array.isArray(plain));
+  assert.deepEqual(plain.map((session: any) => session.id).sort(), ['a', 'b']);
+  // The first answer is the list in an object, with its version; sent back as `known`, the answer is "unchanged" and nothing else.
+  const first: any = await bridge.dispatch('session.list', {}, modern);
+  assert.match(first.version, /^[0-9a-f]{16}$/);
+  assert.deepEqual(first.sessions, plain);
+  assert.deepEqual(await bridge.dispatch('session.list', { known: first.version }, modern), { unchanged: true, version: first.version });
+  // A version the computer does not have, or a value that is no version, gets the list again.
+  assert.deepEqual(await bridge.dispatch('session.list', { known: '0000000000000000' }, modern), first);
+  assert.deepEqual(await bridge.dispatch('session.list', { known: 7 as any }, modern), first);
+});
+
+test('a phone that declared sessions.archived is sent only the conversations that are not archived, and the archived ones only when it asks, each with its own version', async () => {
+  const rows = [
+    { sessionId: 'live-a', title: '一', providerId: 'claude', updatedAt: 1 },
+    { sessionId: 'live-b', title: '二', providerId: 'codex', updatedAt: 2 },
+    { sessionId: 'old-a', title: '旧一', providerId: 'claude', updatedAt: 3, archived: true },
+    { sessionId: 'old-b', title: '旧二', providerId: 'codex', updatedAt: 4, archived: true },
+  ];
+  const { bridge } = makeHarness({ rows });
+  const ids = (answer: any) => answer.sessions.map((session: any) => session.id).sort();
+  const versionOnly = { authenticated: true, deviceId: 'd', closed: false, client: { platform: 'ios', capabilities: ['sessions.version'] } } as any;
+  const split = { authenticated: true, deviceId: 'd', closed: false, client: { platform: 'ios', capabilities: ['sessions.version', 'sessions.archived'] } } as any;
+
+  // A phone that knows versions but not the split keeps getting every row (the app of this morning).
+  assert.deepEqual(ids(await bridge.dispatch('session.list', {}, versionOnly)), ['live-a', 'live-b', 'old-a', 'old-b']);
+  // The one that declared the split gets the live rows, and the archived rows only when it says so.
+  const live: any = await bridge.dispatch('session.list', {}, split);
+  assert.deepEqual(ids(live), ['live-a', 'live-b']);
+  assert.deepEqual(ids(await bridge.dispatch('session.list', { archived: false }, split)), ['live-a', 'live-b']);
+  const archived: any = await bridge.dispatch('session.list', { archived: true }, split);
+  assert.deepEqual(ids(archived), ['old-a', 'old-b']);
+  assert.deepEqual(await bridge.dispatch('session.summary', { id: 'old-a' }, split), archived.sessions.find((row: any) => row.id === 'old-a'));
+  assert.notEqual(live.version, archived.version, 'each of the two lists has its own version');
+  // Each version is "unchanged" for its own list, and a version of the other list is not.
+  assert.deepEqual(await bridge.dispatch('session.list', { known: live.version }, split), { unchanged: true, version: live.version });
+  assert.deepEqual(await bridge.dispatch('session.list', { archived: true, known: archived.version }, split), { unchanged: true, version: archived.version });
+  assert.deepEqual(await bridge.dispatch('session.list', { known: archived.version }, split), live);
+});
+
+test('a phone that declared sessions.delta and holds a remembered version is sent only the rows that changed since; any other phone is sent the list', async () => {
+  const rows: any[] = [
+    { sessionId: 'a', title: '一', providerId: 'claude', updatedAt: 1 },
+    { sessionId: 'b', title: '二', providerId: 'codex', updatedAt: 2 },
+    { sessionId: 'c', title: '三', providerId: 'codex', updatedAt: 3, archived: true },
+  ];
+  const { bridge } = makeHarness({ rows });
+  const phone = (...capabilities: string[]) => ({ authenticated: true, deviceId: 'd', closed: false, client: { platform: 'ios', capabilities: ['sessions.version', 'sessions.archived', ...capabilities] } }) as any;
+  const delta = phone('sessions.delta');
+  const whole = phone();
+
+  const first: any = await bridge.dispatch('session.list', {}, delta);
+  assert.deepEqual(first.sessions.map((session: any) => session.id).sort(), ['a', 'b']);
+  // One conversation is renamed and one is new.
+  rows[1].title = '二改';
+  rows.push({ sessionId: 'd', title: '四', providerId: 'claude', updatedAt: 4 });
+  await bridge.dispatch('session.pin', { id: 'a', pinned: false }, {});
+  const changed: any = await bridge.dispatch('session.list', { known: first.version }, delta);
+  assert.equal(changed.sessions, undefined, 'the list itself is not sent again');
+  assert.equal(changed.delta.base, first.version);
+  assert.deepEqual(changed.delta.upserts.map((item: any) => item.row.id), ['b', 'd']);
+  assert.deepEqual(changed.delta.removed, []);
+  assert.equal(changed.delta.count, 3);
+  // Applying it to the list the phone held gives the list the computer has now.
+  const now: any = await bridge.dispatch('session.list', {}, whole);
+  assert.equal(now.version, changed.version);
+  assert.deepEqual(applyListDelta(first.sessions, changed.delta), now.sessions);
+  // A phone that did not declare it, one with a version the computer does not remember, and one that holds the current version are answered as before.
+  assert.deepEqual(await bridge.dispatch('session.list', { known: first.version }, whole), now);
+  assert.deepEqual(await bridge.dispatch('session.list', { known: '0000000000000000' }, delta), now);
+  assert.deepEqual(await bridge.dispatch('session.list', { known: changed.version }, delta), { unchanged: true, version: changed.version });
 });
 
 test('native sidebar and search hide subagents while keeping ordinary forks and team access', async () => {
@@ -984,6 +1084,71 @@ function attachmentConnection() {
     sendEvent() {},
   };
 }
+
+test('a conversation anchor survives a tool-heavy tail and tool descriptions travel without payloads', async () => {
+  const args = { description: 'Check the build result', command: 'printf mock-command', timeout: 1000 };
+  const result = { output: `\u001b[32m${'x'.repeat(8_000)}tail\u001b[0m`, exitCode: 0, durationMs: 321 };
+  const user = surface('user/message', 1, 100, { id: 'prompt', source: { kind: 'user' }, content: [{ type: 'text', text: 'Latest prompt' }] });
+  const records = [
+    user,
+    surface('assistant/message', 11, 110, { turn: 2, message: { id: 'step', content: [
+      { type: 'tool-call', id: 'shell', name: 'shell', arguments: args },
+      { type: 'tool-call', id: 'edit', name: 'edit', arguments: { file_path: '/work/report.md', old_string: 'before', new_string: 'after' } },
+      { type: 'tool-call', id: 'search', name: 'web_search', arguments: { query: 'build performance' } },
+    ] } }),
+    surface('tool/call', 12, 120, { turn: 2, callId: 'shell', name: 'shell', arguments: args }),
+    surface('tool/result', 13, 130, { turn: 2, message: { source: { callId: 'shell' }, content: [{ type: 'text', text: JSON.stringify(result) }] },
+      meta: { rawHostMetadata: 'internal' } }),
+    surface('workspace/changes', 14, 140, { turn: 2 }),
+  ];
+  const { bridge, calls } = makeHarness({
+    snapshot: { type: 'snapshot', cursor: 14, records: records.slice(1), hasMore: true, projections: { values: {} } },
+    responses: { 'session/page': ({ beforeSeq, throughSeq }) => ({
+      records: records.filter(({ event }) => event.seq < beforeSeq && event.seq <= throughSeq), hasMore: false,
+    }) },
+    conversationReads: { changeCounts: () => ({ total: 1, added: 2, deleted: 1 }) },
+  });
+  const phone = { ...attachmentConnection(), client: { capabilities: ['conversation.sync'] } };
+  const oldPhone = attachmentConnection();
+  const watch = { id: 'session-1', transcript: true, watchId: 'd0d2260c-931c-4d94-ad52-cfde9fbc0001' };
+  try {
+    const initial = await bridge.dispatch('session.watch', { ...watch, anchor: 1 }, phone, { watchGeneration: 1 });
+    assert.ok(initial.conversationCursor);
+    assert.equal(initial.transcript.beforeSeq, 11, 'a separately anchored message does not move the older-page boundary');
+    assert.deepEqual(initial.transcript.entries.map((entry) => entry.id), ['prompt', 'step']);
+    assert.deepEqual(initial.transcript.entries[1].calls.map(({ name, detail }) => ({ name, detail })), [
+      { name: 'shell', detail: args.description },
+      { name: 'edit', detail: '/work/report.md' },
+      { name: 'web_search', detail: 'build performance' },
+    ]);
+    assert.ok(initial.transcript.entries[1].calls.every((call) => !Object.hasOwn(call, 'time')));
+    assert.equal(initial.transcript.turns[0].changesSummary.total, 1);
+    assert.equal(JSON.stringify(initial).includes(args.command), false);
+    assert.equal(JSON.stringify(initial).includes('x'.repeat(100)), false);
+    assert.equal(JSON.stringify(initial).includes('rawHostMetadata'), false);
+    assert.equal(calls.filter(({ endpoint }) => endpoint === 'session/page').length, 1, 'only the out-of-window anchor was read');
+    const older = await bridge.dispatch('session.page', { id: watch.id, beforeSeq: 14, throughSeq: 14 }, phone);
+    assert.equal(older.transcript.entries[1].calls[0].detail, args.description);
+    assert.equal(JSON.stringify(older).includes(args.command), false);
+
+    const coordinates = { id: watch.id, callId: 'shell', seq: 12, resultSeq: 13 };
+    const tool = await bridge.dispatch('session.tool', coordinates, phone);
+    assert.equal(tool.input.text, args.command);
+    assert.equal(tool.output.text, 'x'.repeat(8_000));
+    assert.equal(tool.metadata, undefined);
+    const more = await bridge.dispatch('session.tool', { ...coordinates, outputOffset: tool.output.nextOffset }, phone);
+    assert.equal(more.input.text, '');
+    assert.equal(more.output.text, 'tail');
+
+    const legacy = await bridge.dispatch('session.watch', watch, oldPhone, { watchGeneration: 1 });
+    assert.equal(legacy.conversationCursor, undefined);
+    const legacyTool = await bridge.dispatch('session.tool', coordinates, oldPhone);
+    assert.ok(legacyTool.metadata.text.includes('rawHostMetadata'));
+    assert.ok(legacyTool.output.text.includes('exitCode'));
+  } finally {
+    await Promise.all([phone.stopWatch(), oldPhone.stopWatch()]);
+  }
+});
 
 test('assistant video links preview and stream only from the exact watched reply', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dudu-video-reply-'));
