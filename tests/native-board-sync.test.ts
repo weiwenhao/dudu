@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { createNativeBoardSync, BOARD_LIST, BOARD_MESSAGES, BOARD_SYNC } from '../host/native-board-sync.mjs';
+import { compactBoardRow, createNativeBoardSync, BOARD_FIELDS, BOARD_LIST, BOARD_MESSAGES, BOARD_SYNC } from '../host/native-board-sync.mjs';
 import { createNativeBridge } from '../host/native-bridge.mjs';
 import { applyListDelta } from '../host/native-list-delta.mjs';
 import { createNativeServer } from '../host/native-server.mjs';
@@ -111,6 +115,122 @@ test('an expired board cursor asks for a new snapshot and retained edits remain 
   assert.deepEqual(fresh.conversations, [row]);
 });
 
+test('a saved board cursor survives a restart and a field update omits unmodified rows and fields', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'dudu-board-sync-'));
+  const current = { client: { capabilities: [BOARD_SYNC, BOARD_FIELDS] } };
+  const older = { client: { capabilities: [BOARD_SYNC] } };
+  const first = { id: 'issue:1', title: 'First', preview: 'Seen preview', issue: { id: 1, project: 'Test project', dueAt: 100 } };
+  const second = { id: 'issue:2', title: 'Second' };
+  let rows = [first, second];
+  const makeBoard = () => createNativeBoardSync(() => ({
+    outcome: 'success', tab: 'all', pins: [], unreadCount: 0, conversations: rows,
+  }), { folder });
+  let board = makeBoard();
+  t.after(async () => { board.close(); await rm(folder, { recursive: true, force: true }); });
+
+  const start = await board.read(current);
+  const legacyStart = await board.read(older);
+  const edited = { id: first.id, title: first.title, preview: first.preview, issue: { id: 1, project: 'Another project' } };
+  rows = [second, edited];
+  board.changed();
+  const change = await board.poll(current, start.syncCursor);
+  assert.deepEqual(change.rowPatches, [{ rows: [{ id: first.id, issue: { project: 'Another project', dueAt: null } }], removed: [], count: 2 }]);
+  assert.equal(change.patches, undefined);
+  assert.equal(change.conversations, undefined);
+  board.close();
+
+  // Reload while a phone is still holding the original rows. Both formats
+  // resume the committed cursor even before any new board.list request.
+  board = makeBoard();
+  assert.deepEqual(await board.poll(current, start.syncCursor), change);
+  const legacyChange = await board.poll(older, legacyStart.syncCursor);
+  assert.deepEqual(legacyChange.patches.reduce(applyListDelta, [first, second]), rows);
+  assert.equal((await board.read(current, change.syncCursor)).unchanged, true);
+  assert.equal(await board.poll(current, change.syncCursor), null);
+
+  rows = [edited];
+  board.changed();
+  const removed = await board.read(current, change.syncCursor);
+  assert.deepEqual(removed.rowPatches, [{ rows: [], removed: [second.id], count: 1 }]);
+});
+
+test('a field-capable app resets once when resuming a journal written before rowPatches existed', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'dudu-board-sync-legacy-'));
+  t.after(async () => await rm(folder, { recursive: true, force: true }));
+  const old = { client: { capabilities: [BOARD_SYNC] } };
+  const current = { client: { capabilities: [BOARD_SYNC, BOARD_FIELDS] } };
+  let row = { id: 'issue:1', title: 'Issue', preview: 'Before' };
+  const makeBoard = () => createNativeBoardSync(() => ({
+    outcome: 'success', tab: 'all', pins: [], unreadCount: 0, conversations: [row],
+  }), { folder });
+  let board = makeBoard();
+  const initial = await board.read(old);
+  row = { ...row, preview: 'After' };
+  board.changed();
+  await board.poll(old, initial.syncCursor);
+  board.close();
+
+  const db = new DatabaseSync(join(folder, 'board-sync', 'v1.db'));
+  db.prepare("UPDATE changes SET json = json_remove(json, '$.fields')").run();
+  db.close();
+
+  board = makeBoard();
+  const snapshot = await board.read(current, initial.syncCursor);
+  assert.deepEqual(snapshot.compactRows.map(({ preview }) => preview), ['After']);
+  assert.deepEqual(await board.poll(current, initial.syncCursor), { syncBase: initial.syncCursor, reset: true });
+  row = { ...row, readSeq: 4 };
+  board.changed();
+  const update = await board.poll(current, snapshot.syncCursor);
+  assert.deepEqual(update.rowPatches[0].rows, [{ id: 'issue:1', readSeq: 4 }]);
+  board.close();
+});
+
+test('a compact snapshot retains every distinct board value and repeated conversations are no-op updates', async () => {
+  const connection = { client: { capabilities: [BOARD_SYNC, BOARD_FIELDS] } };
+  const row = (index: number) => ({
+    id: `issue:${index}`, title: `Issue ${index}`, sessionId: `session-${index}`,
+    preview: `Reply ${index}`, receivedAt: index, sessionState: 'idle', deepSleep: false,
+    unread: false, readSeq: -1, pinned: false,
+    issue: {
+      id: index, title: `Issue ${index}`, sessionId: `session-${index}`,
+      status: 'todo', statusType: 'todo', priority: 'none', ref: null,
+    },
+  });
+  let rows = Array.from({ length: 114 }, (_, index) => row(index + 1));
+  const sync = createNativeBoardSync(() => ({
+    outcome: 'success', tab: 'all', pins: ['issue:1', 'issue:4'], unreadCount: 0, conversations: rows,
+  }));
+  const snapshot = await sync.read(connection);
+  assert.equal(snapshot.conversations, undefined);
+  assert.equal(snapshot.compactRows.length, rows.length);
+  const legacySnapshot = {
+    outcome: 'success', tab: 'all', pins: ['issue:1', 'issue:4'], unreadCount: 0, conversations: rows,
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < Buffer.byteLength(JSON.stringify(legacySnapshot)) / 2);
+  assert.equal(snapshot.compactRows[0].issue.title, undefined);
+  assert.equal(snapshot.compactRows[0].issue.sessionId, undefined);
+  assert.equal(snapshot.compactRows[0].issue.id, undefined);
+  assert.equal(snapshot.compactRows[0].pinned, undefined);
+  assert.deepEqual(snapshot.compactRows.map(({ id }) => id), [...snapshot.compactRows.map(({ id }) => id)].sort());
+
+  rows = rows.map(value => value.id === 'issue:57' ? { ...value, preview: 'A new message', receivedAt: 999, readSeq: 1 } : value);
+  sync.changed();
+  const delta = await sync.poll(connection, snapshot.syncCursor);
+  assert.deepEqual(delta.rowPatches, [{ rows: [{ id: 'issue:57', preview: 'A new message', receivedAt: 999, readSeq: 1 }], removed: [], count: 114 }]);
+  const measuredLegacyBytes = 93_157; // The measured pre-optimization full board from the owner's phone log.
+  assert.ok(Buffer.byteLength(JSON.stringify(delta)) < measuredLegacyBytes / 100,
+    `${Buffer.byteLength(JSON.stringify(delta))} delta bytes should be under 1% of the measured ${measuredLegacyBytes}-byte board`);
+  sync.close();
+
+  const repeated = createNativeBoardSync(() => ({
+    outcome: 'success', tab: 'all', pins: ['issue:1', 'issue:4'], unreadCount: 0,
+    conversations: rows.map(compactBoardRow),
+  }));
+  const first = await repeated.read(connection);
+  assert.equal((await repeated.read(connection, first.syncCursor)).unchanged, true);
+  repeated.close();
+});
+
 test('a slow board message does not hold other rows and read and pin changes keep the same entry', async () => {
   const connection = { client: { capabilities: [BOARD_SYNC, BOARD_MESSAGES] } };
   const legacy = { client: { capabilities: [BOARD_SYNC] } };
@@ -183,6 +303,10 @@ test('a slow board message does not hold other rows and read and pin changes kee
   assert.equal(receipt.patches[0].upserts[0].row.messageEntries, undefined);
   assert.equal(receipt.patches[0].upserts[0].row.messageRead.through, 12);
   assert.equal(receipt.patches[0].upserts[0].row.pinned, true);
+  const compact = { client: { capabilities: [...connection.client.capabilities, BOARD_FIELDS] } };
+  assert.deepEqual((await sync.read(compact, arrived.syncCursor)).rowPatches[0].rows, [
+    { id: initial.id, messageRead: { through: 12, manual: false, kind: 'message' } },
+  ]);
   assert.deepEqual((await sync.read(connection)).conversations.find(({ id }) => id === initial.id).messageEntries, [reply]);
   assert.deepEqual(asked, [['chat', 12], ['other', 13]]);
   const old = await sync.read(legacy);

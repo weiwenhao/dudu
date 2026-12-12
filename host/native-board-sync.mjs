@@ -1,6 +1,9 @@
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { openBoardJournal } from './native-board-journal.mjs';
 import { understands } from './native-client.mjs';
+import { CONFIG_VERSION } from './native-config.mjs';
 import { listDelta, listSnapshot } from './native-list-delta.mjs';
 import { nativeLocale } from './native-locale.mjs';
 import { CONVERSATION_SYNC } from './native-conversation-sync.mjs';
@@ -8,6 +11,7 @@ import { withAbort } from './providers/async.mjs';
 
 export const BOARD_SYNC = 'board.sync';
 export const BOARD_MESSAGES = 'board.messages';
+export const BOARD_FIELDS = 'board.fields';
 export const BOARD_LIST = { tab: 'all', layout: 'chat', filterData: true };
 export const isBoardList = (params) => params.tab === BOARD_LIST.tab && params.layout === BOARD_LIST.layout && params.filterData === true;
 const MAX_BATCH_BYTES = 32 * 1024;
@@ -17,14 +21,66 @@ const MAX_MESSAGE_READS = 6;
 const MESSAGE_READ_MS = 15_000;
 const MESSAGE_RETRY_MS = 2_000;
 
+function changedFields(previous, next) {
+  const entries = [];
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+    if (isDeepStrictEqual(previous[key], next[key])) continue;
+    const value = next[key];
+    entries.push([key, key === 'issue' && value && previous.issue ? changedFields(previous.issue, value) : value ?? null]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function boardFields(before, next) {
+  const rows = [];
+  for (const [id, json] of next.json) {
+    const old = before.json.get(id);
+    const row = JSON.parse(json);
+    delete row.pinned;
+    if (old === undefined) { rows.push(row); continue; }
+    const previous = JSON.parse(old);
+    delete previous.pinned;
+    if (isDeepStrictEqual(previous, row)) continue;
+    const fields = changedFields(previous, row);
+    if (Object.keys(fields).length) rows.push({ id, ...fields });
+  }
+  return { rows, removed: before.order.filter((id) => !next.json.has(id)), count: next.json.size };
+}
+
+// A full snapshot carries each repeated value once. The clients expand it
+// before storing their baseline, so field patches use the same names as before.
+export function compactBoardRow(row) {
+  const { pinned: _pinned, issue, ...fields } = row;
+  if (issue) {
+    fields.issue = { ...issue };
+    if (row.id === `issue:${issue.id}`) delete fields.issue.id;
+    for (const name of ['title', 'sessionId']) {
+      if (issue[name] === fields[name]) delete fields.issue[name];
+      else if (issue[name] === undefined) fields.issue[name] = null;
+    }
+    if (issue.statusType === issue.status) delete fields.issue.statusType;
+    if (issue.priority === 'none') delete fields.issue.priority;
+    if (issue.ref === null) delete fields.issue.ref;
+  }
+  for (const [key, value] of Object.entries({ preview: '', receivedAt: 0, deepSleep: false, unread: false, readSeq: -1, sessionState: 'idle' })) {
+    if (fields[key] === value) delete fields[key];
+  }
+  return fields;
+}
+
 /** One current board and an ordered log of changes per presentation, shared by paired connections. */
-export function createNativeBoardSync(readBoard, { keep = 256, readMessage, onUpdate, now = Date.now } = {}) {
+export function createNativeBoardSync(readBoard, { folder, keep = 256, readMessage, onUpdate, now = Date.now } = {}) {
   const streams = new Map();
+  let journal;
+  try { journal = openBoardJournal(folder); }
+  catch { console.warn('[dudu] Board sync journal unavailable'); }
   const stop = new AbortController();
   let revision = 0;
   const messageRecords = (connection) => Boolean(readMessage && understands(connection.client, BOARD_MESSAGES));
-  const streamKey = (connection) =>
-    `${nativeLocale()}:${understands(connection.client, 'board.latest')}:${understands(connection.client, CONVERSATION_SYNC)}:${messageRecords(connection)}`;
+  const streamKey = (connection) => [
+    nativeLocale(), understands(connection.client, 'board.latest'), understands(connection.client, CONVERSATION_SYNC),
+    messageRecords(connection), understands(connection.client, CONFIG_VERSION),
+  ].join(':');
 
   function withMessages(stream, source) {
     const requested = new Map();
@@ -108,10 +164,12 @@ export function createNativeBoardSync(readBoard, { keep = 256, readMessage, onUp
     if (!rows) {
       throw Object.assign(new Error('Board snapshot unavailable'), { code: 'UPSTREAM_UNAVAILABLE' });
     }
-    const previousSequence = stream.sequence;
+    let change;
     if (stream.rows) {
       const delta = listDelta(stream.rows, conversations, rows);
-      if (delta.upserts.length || delta.removed.length || JSON.stringify(stream.metadata) !== JSON.stringify(metadata)) {
+      const fields = boardFields(stream.rows, rows);
+      if (delta.upserts.length || fields.rows.length || delta.removed.length || fields.removed.length
+        || !isDeepStrictEqual(stream.metadata, metadata)) {
         for (const upsert of delta.upserts) {
           const raw = stream.rows.json.get(upsert.row.id);
           if (!raw || !upsert.row.messageEntries) continue;
@@ -122,25 +180,34 @@ export function createNativeBoardSync(readBoard, { keep = 256, readMessage, onUp
             upsert.row = row;
           }
         }
-        const encoded = JSON.stringify({ delta, metadata });
-        const bytes = Buffer.byteLength(encoded);
-        stream.sequence++;
-        stream.history.push({ ...JSON.parse(encoded), bytes });
-        stream.bytes += bytes;
-        while (stream.history.length > keep || stream.bytes > MAX_HISTORY_BYTES) {
-          stream.bytes -= stream.history.shift().bytes;
-        }
+        const value = { delta, fields, metadata };
+        change = { ...structuredClone(value), bytes: Buffer.byteLength(JSON.stringify(value)) };
       }
     }
-    stream.rows = rows;
-    stream.metadata = structuredClone(metadata);
+    if (change || !stream.rows) {
+      const history = change ? [...stream.history, change] : stream.history;
+      let bytes = stream.bytes + (change?.bytes ?? 0);
+      while (history.length > keep || bytes > MAX_HISTORY_BYTES) bytes -= history.shift().bytes;
+      const next = { rows, metadata: structuredClone(metadata), sequence: stream.sequence + Number(Boolean(change)), history, bytes };
+      if (journal && !stream.memoryOnly) {
+        try { journal.save(stream.key, stream, next, change); }
+        catch {
+          // Other requests must still work if the cache is unwritable. A fresh
+          // stream ID prevents a cursor issued in memory from matching disk later.
+          console.warn('[dudu] Board sync journal write failed');
+          Object.assign(stream, { id: randomUUID(), memoryOnly: true });
+          Object.assign(next, { sequence: 0, history: [], bytes: 0 });
+        }
+      }
+      Object.assign(stream, next);
+    }
     if (requested) {
       stream.messages = requested;
       stream.source = answer;
       stream.messagesDirty = false;
       readMessages(stream);
     }
-    return stream.sequence !== previousSequence;
+    return Boolean(change);
   }
 
   function refresh(stream, connection) {
@@ -159,18 +226,30 @@ export function createNativeBoardSync(readBoard, { keep = 256, readMessage, onUp
     return stream.flight;
   }
 
-  async function current(connection) {
-    stop.signal.throwIfAborted();
+  function streamFor(connection) {
     const key = streamKey(connection);
     let stream = streams.get(key);
     if (!stream) {
-      stream = { id: randomUUID(), sequence: 0, history: [], bytes: 0, revision: -1 };
+      let previous;
+      let memoryOnly = false;
+      try { previous = journal?.load(key); }
+      catch {
+        memoryOnly = true;
+        console.warn('[dudu] Board sync journal read failed');
+      }
+      stream = { id: randomUUID(), sequence: 0, history: [], bytes: 0, ...previous, key, revision: -1, memoryOnly };
       if (messageRecords(connection)) {
         stream.messages = new Map();
         stream.reading = new Map();
       }
       streams.set(key, stream);
     }
+    return stream;
+  }
+
+  async function current(connection) {
+    stop.signal.throwIfAborted();
+    const stream = streamFor(connection);
     const wanted = revision;
     while (stream.revision < wanted) await refresh(stream, connection);
     // Cold DSH activity may become available without a live change. Recheck it
@@ -182,7 +261,7 @@ export function createNativeBoardSync(readBoard, { keep = 256, readMessage, onUp
   }
 
   const cursorAt = (stream, sequence) => `${stream.id}:${sequence}`;
-  function replay(stream, cursor) {
+  function replay(stream, cursor, connection) {
     if (typeof cursor !== 'string' || !cursor.startsWith(`${stream.id}:`)) return null;
     const suffix = cursor.slice(stream.id.length + 1);
     const from = Number(suffix);
@@ -194,30 +273,46 @@ export function createNativeBoardSync(readBoard, { keep = 256, readMessage, onUp
     let bytes = 0;
     let metadata;
     for (const change of stream.history.slice(from - start)) {
-      if (patches.length && bytes + change.bytes > MAX_BATCH_BYTES) break;
-      patches.push(change.delta);
-      bytes += change.bytes;
+      if (understands(connection.client, BOARD_FIELDS) && !Object.hasOwn(change, 'fields')) return null;
+      const patch = understands(connection.client, BOARD_FIELDS) ? change.fields : change.delta;
+      const size = Buffer.byteLength(JSON.stringify(patch));
+      if (patches.length && bytes + size > MAX_BATCH_BYTES) break;
+      patches.push(patch);
+      bytes += size;
       metadata = change.metadata;
     }
     const through = from + patches.length;
-    return { ...metadata, syncBase: cursor, syncCursor: cursorAt(stream, through), patches };
+    const compact = understands(connection.client, BOARD_FIELDS);
+    return { ...metadata, syncBase: cursor, syncCursor: cursorAt(stream, through), [compact ? 'rowPatches' : 'patches']: patches };
   }
 
   return {
     changed() { revision++; },
     async read(connection, cursor) {
       const stream = await current(connection);
-      return replay(stream, cursor) ?? {
-        ...stream.metadata, conversations: stream.rows.order.map((id) => JSON.parse(stream.rows.json.get(id))),
-        syncCursor: cursorAt(stream, stream.sequence),
-      };
+      const update = replay(stream, cursor, connection);
+      if (update) return update;
+      const rows = stream.rows.order.map((id) => JSON.parse(stream.rows.json.get(id)));
+      const snapshot = { ...stream.metadata, syncCursor: cursorAt(stream, stream.sequence) };
+      if (understands(connection.client, BOARD_FIELDS)) {
+        snapshot.compactRows = rows.map(compactBoardRow).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+      } else {
+        snapshot.conversations = rows;
+      }
+      return snapshot;
     },
     async poll(connection, cursor) {
-      const stream = streams.get(streamKey(connection));
-      if (!stream || !cursor.startsWith(`${stream.id}:`)) return { syncBase: cursor, reset: true };
-      const reply = replay(await current(connection), cursor);
+      stop.signal.throwIfAborted();
+      const stream = streamFor(connection);
+      if (!cursor.startsWith(`${stream.id}:`)) return { syncBase: cursor, reset: true };
+      const reply = replay(await current(connection), cursor, connection);
       return reply ? (reply.unchanged ? null : reply) : { syncBase: cursor, reset: true };
     },
-    close() { stop.abort(); streams.clear(); },
+    close() {
+      if (stop.signal.aborted) return;
+      stop.abort();
+      streams.clear();
+      journal?.close();
+    },
   };
 }

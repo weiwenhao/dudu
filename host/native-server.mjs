@@ -9,9 +9,10 @@ import { gzipSync } from 'node:zlib';
 import { ANSWER_LOG_MIN_BYTES } from './answer-log.mjs';
 import { NATIVE_METHODS } from './native-bridge.mjs';
 import { cleanClient, understands } from './native-client.mjs';
+import { CONFIG_VERSION } from './native-config.mjs';
 import { NATIVE_PAGE_METHODS } from './native-pages.mjs';
-import { BOARD_MESSAGES, BOARD_SYNC } from './native-board-sync.mjs';
-import { CONVERSATION_SYNC } from './native-conversation-sync.mjs';
+import { BOARD_FIELDS, BOARD_MESSAGES, BOARD_SYNC } from './native-board-sync.mjs';
+import { COMPACT_TOOL_REFERENCES, CONVERSATION_SYNC } from './native-conversation-sync.mjs';
 import { videoCover } from './native-video-cover.mjs';
 import { videoByteRange } from './native-videos.mjs';
 
@@ -37,7 +38,7 @@ const MAX_EVENTS = 128;
 const MAX_EVENT_BYTES = 8 * 1024 * 1024;
 const MAX_POLL_MS = 25_000;
 const BOARD_UPDATE_WAIT_MS = 2_500;
-const CLIENT_CAPABILITIES = new Set(['lists.push', BOARD_SYNC, BOARD_MESSAGES, CONVERSATION_SYNC]);
+const CLIENT_CAPABILITIES = new Set(['lists.push', BOARD_SYNC, BOARD_MESSAGES, BOARD_FIELDS, CONVERSATION_SYNC, COMPACT_TOOL_REFERENCES, CONFIG_VERSION]);
 const IDLE_TIMEOUT_MS = 2 * 60_000;
 // A phone that asked this computer for anything within this long is in front of its owner: the App holds an events request open and asks again at once, so one that has gone quiet for longer has
 // been put away (its connection is kept two minutes more). Only a phone that is away is woken by Apple (native-board-wake.mjs); one in front is told on its connection.
@@ -79,9 +80,7 @@ const SAFE_ERRORS = nativeLabels(Object.freeze({
   UPSTREAM_UNAVAILABLE: '桌面服务暂时无法完成此操作。',
 }));
 
-// A phone that comes through Relay pays for every byte (its computer's traffic of the month and its 256 Kbit/s), and what it is sent is JSON text: the board alone is about 85 KB each time it is read.
-// Such an answer is sent gzipped when the phone's request says it takes gzip (URLSession and OkHttp say so by themselves and unpack it by themselves; Relay and nginx hand the header and the
-// coded body on untouched) and the body is worth it. The ordinary addresses, the local network's or the owner's own, are left as they were (docs/relay.md, 「流量」).
+// Relay compresses large JSON replies if the phone advertises gzip. Direct replies stay uncompressed.
 const GZIP_MIN_BYTES = 1024;
 const gzipAnswers = new WeakSet();
 export const acceptsGzip = (header) => typeof header === 'string' && header.split(',').some((part) => {
@@ -93,7 +92,7 @@ export const acceptsGzip = (header) => typeof header === 'string' && header.spli
 
 // Only authenticated RPCs and event polls attach local diagnostics to their replies.
 const answerContexts = new WeakMap();
-const LIST_METHODS = new Set(['board.list', 'inbox.list', 'session.list', 'navigation.get']);
+const LIST_METHODS = new Set(['board.list', 'inbox.list', 'session.list', 'navigation.get', 'config.get']);
 
 function trafficKind(method, value) {
   if (value.ok === false) return 'error';
@@ -105,8 +104,8 @@ function trafficKind(method, value) {
   if (LIST_METHODS.has(method)) {
     const result = value.result;
     if (result?.outcome && result.outcome !== 'success') return 'error';
-    if (result?.unchanged === true) return 'unchanged';
-    if (result?.delta || Array.isArray(result?.patches)) return 'delta';
+    if (result?.unchanged === true || method === 'config.get' && result?.v && !Object.hasOwn(result, 'd')) return 'unchanged';
+    if (result?.delta || Array.isArray(result?.patches) || Array.isArray(result?.rowPatches)) return 'delta';
     return 'list';
   }
 }
@@ -350,7 +349,7 @@ export async function createNativeServer({
         // A newer snapshot of a watched conversation, and a newer "the board changed", make the one still waiting for the phone's next poll pointless.
         const replaced = topic === 'session.snapshot'
           ? (item) => item.event.topic === topic && item.event.params?.watchId === params?.watchId
-          : ['board.changed', 'sessions.changed', 'inbox.changed'].includes(topic) ? (item) => item.event.topic === topic : null;
+          : ['board.changed', 'sessions.changed', 'inbox.changed', 'config.changed'].includes(topic) ? (item) => item.event.topic === topic : null;
         if (replaced) {
           const index = connection.events.findIndex(replaced);
           if (index >= 0) {

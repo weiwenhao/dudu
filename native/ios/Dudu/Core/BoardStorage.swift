@@ -34,6 +34,37 @@ struct BoardSnapshot: Codable, Equatable, Sendable {
                   (BoardTab(rawValue: key) != nil || key == "backlog") && Set(rows.map(\.id)).count == rows.count
               }) else { throw ConversationStorageError.invalidData }
     }
+
+    func wakeRecord() throws -> BoardWakeRecord? {
+        guard let syncCursor, let rows = conversationsByTab[BoardTab.all.rawValue] else { return nil }
+        let board = WakeBoard(conversations: rows, pins: pins, unreadCount: unreadCount,
+                              statuses: filterStatuses, syncCursor: syncCursor)
+        let answer = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(board))
+        return BoardWakeRecord(computerID: computerID, savedAt: savedAt ?? .distantPast, answer: answer)
+    }
+
+    func shareWithNotificationExtension(using store: any BoardWakeStore = KeychainVault()) async {
+        do {
+            guard let syncCursor else { return }
+            let previous = await BoardWakeRecord.read(computerID: computerID, from: store, app: true)
+            guard previous == nil || BoardWakeRecord.isNewer(cursor: syncCursor, at: savedAt ?? .distantPast,
+                                                           than: previous?.answer["syncCursor"]?.stringValue, at: previous?.savedAt ?? .distantPast),
+                  let record = try wakeRecord() else { return }
+            try await record.write(to: store, app: true)
+        } catch {
+            DuduLog.networkFailure("board.wake.base.save.fail", error: error)
+        }
+    }
+
+    private struct WakeBoard: Encodable {
+        let outcome = "success"
+        let tab = "all"
+        let conversations: [BoardConversation]
+        let pins: [String]
+        let unreadCount: Int
+        let statuses: [IssueWorkflowStatus]?
+        let syncCursor: String
+    }
 }
 
 /// The board's filter (筛选), kept per computer so that the App opens on the board as it was left (owner, 2026-11-23: 「退出 APP 再进去就没了，应该持久化一下」). Keyed like the

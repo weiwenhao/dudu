@@ -118,6 +118,15 @@ fun mergeTranscript(old: JSONObject?, fresh: JSONObject): JSONObject {
             val append = live.remove("${field}Append") as? String ?: continue
             live.put(field, previousLive?.optString(field).orEmpty() + append)
         }
+        live.optJSONObject("callsDelta")?.let { delta ->
+            val removed = delta.optJSONArray("removed")?.strings()?.toSet().orEmpty()
+            val calls = linkedMapOf<String, JSONObject>()
+            previousLive?.rows("calls")?.filterNot { it.optString("id") in removed }
+                ?.forEach { calls[it.optString("id")] = it }
+            delta.rows("upsert").forEach { calls[it.optString("id")] = it }
+            live.put("calls", JSONArray(calls.values.toList()))
+            live.remove("callsDelta")
+        }
     }
     if (old.has("beforeSeq") && (incremental || old.optLong("beforeSeq", boundary) < boundary)) {
         result.put("beforeSeq", old.get("beforeSeq"))

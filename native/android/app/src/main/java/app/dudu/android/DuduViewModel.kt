@@ -100,6 +100,7 @@ data class UiState(
     val preferences: JSONObject = json(),
     val conversationKey: String = "",
     val boardFilters: BoardFilters = BoardFilters(),
+    val configStatuses: List<Status>? = null,
     val boardDisplayProperties: BoardDisplayProperties = BoardDisplayProperties(),
     val computerUnavailable: Boolean = false,
     // Connection recovery must survive dismissing a panel or clearing its transient error.
@@ -132,6 +133,8 @@ data class UiState(
 class DuduViewModel(application: Application) : AndroidViewModel(application) {
     private var inboxReadRevision = 0
     private val vault = Vault(application)
+    private val configCache = NativeConfigCache(vault)
+    private var configJob: Job? = null
     private val mutable = MutableStateFlow(UiState())
     val state = mutable.asStateFlow()
     private var api: DuduApi? = null
@@ -256,11 +259,13 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                     val display = savedBoardDisplay(computerId)
                     val searched = savedSearchMemory(computerId)
                     val cachedNavigation = readListCache(navigationCacheName(computerId))
+                    val cachedStatuses = configCache.cached(computerId)
                     val sidebar = readListCache("sidebar-$computerId")
                     val inbox = readListCache("inbox-$computerId")
                     mutable.update { it.copy(computer = data.getString("name"),
                         home = cachedHome(it.scope), computerId = computerId, boardFilters = filters,
                         boardDisplayProperties = display, searchMemory = searched, navigation = cachedNavigation,
+                        configStatuses = cachedStatuses,
                         sidebarData = sidebar, inboxPages = inbox) }
                     inbox.optJSONObject("todo")?.let { countInbox(it) }
                     val endpoint = try { Endpoint.parse(link) } catch (error: Exception) {
@@ -370,6 +375,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun foreground(active: Boolean) {
+        val resumed = active && !visible
         if (visible != active) DuduLog.record(if (active) "app.foreground" else "app.background",
             state = if (state.value.connected) "connected" else if (state.value.connecting) "connecting" else "disconnected")
         visible = active
@@ -377,6 +383,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         app.dudu.android.background.DuduConnectionService.appVisible = active
         if (!active) {
             eventJob?.cancel()
+            configJob?.cancel()
             mutable.update { it.copy(computerUnavailable = false) }
             return
         }
@@ -395,6 +402,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                         eventCursor = 0
                         conversationCursor = null
                         mutable.update { it.copy(textOnly = retake.textOnly, relayImages = retake.relayImages, supportsListUpdates = retake.supportsListUpdates) }
+                        refreshConfigStatuses()
                         if (state.value.conversationTitle != null) resumeConversation(retake, current)
                     }
                     catch (error: Exception) { if (error is CancellationException) throw error; DuduLog.failure("connection.retake.fail", error) }
@@ -406,6 +414,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             startEvents()
+            if (resumed) refreshConfigStatuses()
             if (state.value.conversationTitle == null && retake?.needsBoardRead() == true) refresh(quiet = true)
         }
         // Back in front, the computer is tried again, a plugin that asked to be updated too (it may have been), as the iPhone's `resume` does; never a pairing that failed.
@@ -443,6 +452,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
         eventJob?.cancel()
         refreshJob?.cancel()
         watchJob?.cancel()
+        configJob?.cancel()
         stopQuota()
         val previousApi = api
         previousApi?.retire()
@@ -477,6 +487,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                 if (computerId != id) {
                     homes.clear(); savedHomeJson = null; sessions.clear(); cachedSessions.clear(); outboxes.clear()
                     attachmentCache.clear()
+                    catalogVersion = null
                 }
                 computerId = id
                 if (!resuming) {
@@ -500,6 +511,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                 vault.write("computers", JSONArray(allComputers.map { it.json() }).toString())
                 if (next != generation) return@launch
                 val cachedNavigation = readListCache(navigationCacheName(id))
+                val cachedStatuses = if (candidate.supportsNativeConfig) configCache.cached(id) else null
                 val sidebar = readListCache("sidebar-$id")
                 val inbox = readListCache("inbox-$id")
                 val keptFilters = savedBoardFilters(id)
@@ -522,6 +534,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                     scope = if (it.computerId == id) it.scope else Scope.Active,
                     // …with the filter last chosen on it (nothing when none was kept).
                     boardFilters = if (it.computerId == id) it.boardFilters else keptFilters,
+                    configStatuses = cachedStatuses,
                     boardDisplayProperties = if (it.computerId == id) it.boardDisplayProperties else keptDisplay,
                     searchMemory = if (it.computerId == id) it.searchMemory else keptSearch,
                     computers = allComputers, computerId = id, computerUnavailable = false,
@@ -535,7 +548,10 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                 if (pairing) DuduLog.record("pairing.success", counts = mapOf("computerCount" to allComputers.size.toLong()))
                 if (candidate.needsBoardRead() || !visible) refresh()
                 loadInitialNavigation(includeCatalog = !candidate.supportsBoardSync || state.value.conversationTitle != null)
-                if (visible) startEvents()
+                if (visible) {
+                    refreshConfigStatuses()
+                    startEvents()
+                }
                 if (resuming && state.value.conversationTitle != null) resumeConversation(candidate, next)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -605,6 +621,25 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
 
     private var catalogVersion: String? = null
 
+    private fun refreshConfigStatuses() {
+        configJob?.cancel()
+        val client = api ?: return
+        if (!client.supportsNativeConfig) {
+            mutable.update { it.copy(configStatuses = null) }
+            return
+        }
+        val current = generation
+        val computer = state.value.computerId
+        configJob = viewModelScope.launch {
+            val statuses = retryConnectionRead(isCurrent = { visible && current == generation && client.supportsNativeConfig }) {
+                configCache.read(computer) { version ->
+                    client.request("config.get", if (version == null) json() else json("v" to version))
+                }
+            }
+            if (current == generation) mutable.update { it.copy(configStatuses = statuses) }
+        }
+    }
+
     /**
      * The model catalog, asked again each time a conversation opens. A computer that knows `catalog.version` answers "unchanged" while the catalog held is
      * the one it has (the version is a digest of the catalog itself, so a match means the same content); an older one sends it whole, as before (2026-12-11).
@@ -642,11 +677,14 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
             val result = request("navigation.get", navigationRequest(mutable.value.navigation))
             if (current != generation) return false
             if (navigationUnchanged(result)) return true
-            mutable.update { it.copy(navigation = result, navigationUnsupported = false) }
-            vault.write("navigation-${mutable.value.computerId}-${java.util.Locale.getDefault().language}", result.toString())
+            if (result.toString() != state.value.navigation.toString() || state.value.navigationUnsupported) {
+                mutable.update { it.copy(navigation = result, navigationUnsupported = false) }
+                writeListCache(navigationCacheName(state.value.computerId), result)
+            }
             true
         } catch (error: Exception) {
             if (error is CancellationException) throw error
+            if (current == generation && isUnsupportedMethod(code(error))) mutable.update { it.copy(navigationUnsupported = true) }
             DuduLog.failure("navigation.load.fail", error)
             false
         }
@@ -1029,6 +1067,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
             if (computerId == id) {
                 val previous = api
                 previous?.retire(); generation++; api = null; eventJob?.cancel(); watchJob?.cancel()
+                configJob?.cancel()
                 if (previous != null) viewModelScope.launch(Dispatchers.IO) { runCatching { previous.disconnect() } }
                 homes.clear(); savedHomeJson = null; sessions.clear(); cachedSessions.clear(); outboxes.clear()
                 attachmentCache.clear()
@@ -1036,28 +1075,15 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                 mutable.update { UiState(initialized = true, computers = updated, language = it.language,
                     panel = Panel.Computers) }
             }
+            configCache.remove(id)
         }
     }
 
     private fun loadInitialNavigation(includeCatalog: Boolean) {
         val current = generation
+        if (includeCatalog) refreshCatalog()
         viewModelScope.launch {
-            if (includeCatalog) runCatching { catalog() }.onSuccess { result ->
-                if (current == generation) mutable.update { it.copy(catalog = result) }
-            }
-            if (current != generation) return@launch
-            runCatching { request("navigation.get", navigationRequest(mutable.value.navigation)) }.onFailure { error ->
-                if (error is CancellationException) throw error
-                if (current != generation) return@onFailure
-                // A plugin from before `navigation.get`: the drawer says so instead of listing nothing (the iPhone's `NavigationAvailability.unsupported`).
-                if ((error as? ApiFailure)?.code in listOf("UNSUPPORTED", "METHOD_NOT_ALLOWED")) mutable.update { it.copy(navigationUnsupported = true) }
-                DuduLog.failure("navigation.load.fail", error)
-            }.onSuccess { result ->
-                if (current != generation || navigationUnchanged(result)) return@onSuccess
-                mutable.update { it.copy(navigation = result, navigationUnsupported = false) }
-                // Kept for the next start, so the settings and the drawer list the same entries before the computer answers, as the iPhone's do.
-                vault.write("navigation-${mutable.value.computerId}-${java.util.Locale.getDefault().language}", result.toString())
-            }
+            if (current == generation) refreshNavigation()
         }
     }
 
@@ -2121,6 +2147,8 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                         val updates = params.optJSONObject("updates")
                         if (topic == "routes.changed") {
                             if (client.syncRoutes(params)) persistConnectedRoutes(client, currentGeneration)
+                        } else if (topic == "config.changed" && client.supportsNativeConfig) {
+                            refreshConfigStatuses()
                         } else if (topic == "session.snapshot") {
                             val active = state.value.session
                             if (active != null && params.optString("watchId") == watchId &&
@@ -2180,6 +2208,7 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                             supportsListUpdates = client.supportsListUpdates) }
                         eventCursor = 0
                         conversationCursor = null
+                        refreshConfigStatuses()
                         if (state.value.conversationTitle != null) resumeConversation(client, currentGeneration)
                         DuduLog.record("events.reconnect.complete", elapsedMs = (System.nanoTime() - again) / 1_000_000)
                         if (client.needsBoardRead()) refresh()

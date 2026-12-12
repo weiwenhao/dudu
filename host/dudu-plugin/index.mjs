@@ -387,6 +387,7 @@ async function startIssues(ctx, folder, assignment = {}) {
     issuePinned: (id) => assignment.chatHome?.isPinned(`issue:${id}`) === true,
     sessionTurnActive: (key) => key.startsWith('dsh:') && assignment.hasActiveWork?.(key.slice(4)) ? true : assignment.sessionTurnActive?.(key) ?? null,
     deepSleepOn: () => assignment.assistant?.settings?.value('deepSleep') !== false }); // the settings open later (startAssistant): until then, and for a file without the key, it is on
+  issues.onWorkflowChange(() => assignment.configChanged?.());
   const attachmentApi = createIssueAttachmentApi({ issues, attachments: () => ctx.attachments });
   const forward = async (issue, text, _entry, attachments = [], { chat = false } = {}) => {
     const current = issues.get(issue.id, { logLimit: 1 }).issue;
@@ -613,6 +614,11 @@ async function startAssignment(ctx, folder, assignment) {
     receipts: readReceipts,
     projected: (id) => { const session = ctx.sessions.get(id); return session ? activityProjection?.stateOf(session) : null; },
     readProjection: async (sessionId, signal) => {
+      if (typeof ctx.sessionPersistence?.openAtRevision === 'function' && typeof ctx.sessionController?.projections === 'function') {
+        const result = await ctx.sessionController.projections({ sessionId }, signal);
+        if (result === null) return null;
+        if (result.kind === 'sequenced') return result.values?.[sessionActivityProjection.key] ?? null;
+      }
       try { return await ctx.sessionQuery.inspectSession(sessionId, (session) => activityProjection.stateOf(session), signal); }
       catch (error) { if (error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return null; throw error; }
     },
@@ -1291,6 +1297,7 @@ async function startPhoneControl(ctx, config, dshHome, folder, assignment) {
       host: config.host ?? '0.0.0.0',
     }));
     assignment.boardChanged = control.boardChanged;
+    assignment.configChanged = control.configChanged;
     assignment.announcePhones = control.announce;
     assignment.boardSessionChanged = control.boardSessionChanged;
     assignment.phoneOperations = async (action, body) => {
@@ -1318,6 +1325,7 @@ async function startPhoneControl(ctx, config, dshHome, folder, assignment) {
   return async () => {
     delete assignment.phoneOperations;
     delete assignment.boardChanged;
+    delete assignment.configChanged;
     delete assignment.announcePhones;
     delete assignment.boardSessionChanged;
     for (const dispose of disposers) dispose();

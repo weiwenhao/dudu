@@ -197,7 +197,7 @@ struct ConversationToolSheet: View {
     private func textSection(_ title: String, text: String, page: ConversationTextPage, field: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline)
-            if text.count > 2000 {
+            if text.utf16.count > 2000 {
                 ConversationToolText(text: text, identifier: "tool.text.\(field)")
                     .frame(height: 280)
             } else {
@@ -207,15 +207,26 @@ struct ConversationToolSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let offset = page.nextOffset {
-                Button(L10n.text("加载更多")) {
+                Button {
                     requestedField = field
                     requestedOffset = offset
                     retryRevision += 1
+                } label: {
+                    Group {
+                        if requestedField == field && failure == nil {
+                            DuduLoadingRing(size: 16, color: DuduStyle.chatTertiary)
+                        } else {
+                            Text(L10n.text("加载更多"))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(DuduStyle.chatTertiary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity)
-                    .disabled(loading)
-                    .accessibilityIdentifier("tool.more.\(field)")
+                .buttonStyle(DuduRowButtonStyle())
+                .disabled(loading || (requestedField != nil && failure == nil))
+                .accessibilityIdentifier("tool.more.\(field)")
             }
         }
     }
@@ -288,9 +299,17 @@ private struct ConversationToolText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         guard view.text != text else { return }
+        let previous = view.text ?? ""
         let offset = view.contentOffset
         view.text = text
-        view.setContentOffset(offset, animated: false)
+        let boundary = previous.utf16.count
+        if text.utf16.count > boundary && text.utf16.starts(with: previous.utf16) {
+            // The outer sheet stays put. Reveal the start of the new page in the text pane.
+            view.layoutIfNeeded()
+            view.scrollRangeToVisible((text as NSString).rangeOfComposedCharacterSequence(at: boundary))
+        } else {
+            view.setContentOffset(offset, animated: false)
+        }
     }
 }
 

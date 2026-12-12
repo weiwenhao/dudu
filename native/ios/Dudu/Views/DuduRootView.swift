@@ -333,7 +333,7 @@ struct DuduRootView: View {
             isBoardSearching = false
             boardSearch.reset()
         }
-        .onChange(of: "\(notifications.target?.id.uuidString ?? "")/\(store.isRestoring)/\(store.status)/\(store.navigationAvailability)/\(store.navigation.sidebar.count)", initial: true) { _, _ in
+        .onChange(of: "\(notifications.target?.id.uuidString ?? "")/\(store.isRestoring)/\(store.status)/\(isBoardTransitioning)", initial: true) { _, _ in
             Task { await openCollectorNotification() }
         }
         .onChange(of: pageConnectionKey, initial: true) { _, key in
@@ -345,6 +345,7 @@ struct DuduRootView: View {
             // A board the phone wrote while it was woken in the background (`BoardWake`) is shown at once, before the connection is back.
             if phase == .active { Task { await board.adoptNewerSnapshot() } }
         }
+        .task(id: store.activeComputer?.id) { await store.restoreStatuses() }
         .onChange(of: store.status) { _, status in
             if status != .connected { pagePool.discardReleasedPages() }
         }
@@ -1499,14 +1500,12 @@ struct DuduRootView: View {
         }
         if store.activeComputer?.id != computer.id { await store.selectComputer(computer) }
         guard !Task.isCancelled, notifications.target?.id == target.id,
-              store.activeComputer?.id == computer.id, store.status == .connected,
-              let item = store.navigation.sidebar.first(where: { $0.target == .collector }) else { return }
+              store.activeComputer?.id == computer.id, store.status == .connected, !isBoardTransitioning else { return }
         presentedSheet = nil
         quickSheetRequest = nil
         returningQuickSheet = nil
         isSearchActive = false
-        collector.stopSelecting()
-        open(item, in: .sidebar)
+        selectHomeTab(.inbox)
         notifications.consumed(target.id)
         await collector.refresh(using: store)
     }

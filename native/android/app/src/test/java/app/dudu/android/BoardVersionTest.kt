@@ -14,6 +14,36 @@ import org.junit.Test
 class BoardVersionTest {
     private val token = "a".repeat(43)
 
+    @Test fun compactBoardRowsExpandWithPinsAndFieldPatchesKeepClientOrdering() = runBlocking {
+        val list = CachedNativeList("conversations")
+        val snapshot = JSONObject("""
+            {"outcome":"success","tab":"all","pins":["issue:2"],"unreadCount":0,"syncCursor":"board:1",
+             "compactRows":[
+               {"id":"issue:1","title":"First","receivedAt":100,"sessionState":"idle","deepSleep":false,"readSeq":-1,
+                "issue":{"status":"done","priority":"high","updatedAt":5}},
+               {"id":"issue:2","title":"Second","receivedAt":200,"issue":{"status":"todo","priority":"none","updatedAt":10}}
+             ]}
+        """.trimIndent())
+        val home = list.resolve(update = snapshot, key = "syncCursor", fetch = { error("Unexpected fetch") }) { value ->
+            Home.parse(value, Scope.All)
+        }
+        assertEquals("the app sorts by message recency", listOf("issue:2", "issue:1"), home.rows.map(Conversation::id))
+        assertTrue(home.rows.first().pinned)
+        assertEquals(2L, home.rows.first().issue?.id)
+        assertEquals(listOf("issue:2"), home.pins)
+
+        val patch = JSONObject("""
+            {"outcome":"success","tab":"all","syncBase":"board:1","syncCursor":"board:2","pins":[],"unreadCount":0,
+             "rowPatches":[{"rows":[{"id":"issue:1","receivedAt":300,"preview":"New"}],"removed":[],"count":2}]}
+        """.trimIndent())
+        val updated = list.resolve(update = patch, key = "syncCursor", fetch = { error("Unexpected fetch") }) { value ->
+            Home.parse(value, Scope.All)
+        }
+        assertEquals(listOf("issue:1", "issue:2"), updated.rows.map(Conversation::id))
+        assertEquals("New", updated.rows.first().preview)
+        assertFalse(updated.rows.last().pinned)
+    }
+
     private fun board(version: String, unread: Int) = JSONObject("""{"outcome":"success","tab":"all","conversations":[],"pins":[],"unreadCount":$unread,"version":"$version"}""")
 
     @Test fun aBoardReceiptKeepsTheMessageThatOpensTheCachedChat() = runBlocking {

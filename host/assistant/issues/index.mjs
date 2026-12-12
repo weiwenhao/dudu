@@ -47,7 +47,7 @@ import { createReferences } from './references.mjs';
 import { SESSION_STATES } from '../sessions/states.mjs';
 import { DEEP_SLEEP_MS, inDeepSleep } from '../sessions/deep-sleep.mjs';
 import { SESSION_ACTIVITY_STATES, ISSUE_SESSION_STATES } from '../sessions/session-state.mjs';
-import { createWorkflow } from './workflow.mjs';
+import { createWorkflow, statusChoices } from './workflow.mjs';
 import { createLabels } from './labels.mjs';
 import { createLinks } from './links.mjs';
 import { createInbox } from '../inbox/store.mjs';
@@ -544,6 +544,7 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
   const noOp = (message, extra) => ({ outcome: 'no_op', message, ...extra });
 
   const changeListeners = new Set();
+  const workflowListeners = new Set();
   let committedChanges = [];
   function write(work) {
     db.exec('BEGIN IMMEDIATE');
@@ -563,6 +564,17 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     // Observers see only committed events. A failed observer cannot undo an accepted edit.
     for (const change of changes) for (const listener of changeListeners) {
       try { listener(change); } catch (error) { console.warn(`[dudu] An issue change was not observed: ${error.message}`); }
+    }
+    return result;
+  }
+
+  function writeWorkflow(work) {
+    const before = workflowListeners.size ? JSON.stringify(statusChoices(workflow.rows())) : null;
+    const result = write(work);
+    if (before !== null && before !== JSON.stringify(statusChoices(result.statuses))) {
+      for (const listener of workflowListeners) {
+        try { listener(); } catch (error) { console.warn(`[dudu] A workflow change was not observed: ${error.message}`); }
+      }
     }
     return result;
   }
@@ -1109,10 +1121,10 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     labelUpdate: guarded((id, patch) => { const label = labels.update(check('id', integer(1, Number.MAX_SAFE_INTEGER), id), patch ?? {}); return success({ label, labels: labels.list() }); }),
     labelRemove: guarded((id) => { const done = labels.remove(check('id', integer(1, Number.MAX_SAFE_INTEGER), id)); return success({ ...done, labels: labels.list() }); }),
     statuses: () => success({ statuses: workflow.rows(), counts: counts().byStatus }),
-    statusAdd: guarded((fields) => write(() => success({ status: workflow.add(fields), statuses: workflow.rows() }))),
-    statusUpdate: guarded((id, patch) => write(() => success({ status: workflow.update(id, patch), statuses: workflow.rows() }))),
-    statusOrder: guarded((category, ids) => write(() => { workflow.reorder(category, ids); return success({ statuses: workflow.rows() }); })),
-    statusRemove: guarded((id, replacement) => write(() => {
+    statusAdd: guarded((fields) => writeWorkflow(() => success({ status: workflow.add(fields), statuses: workflow.rows() }))),
+    statusUpdate: guarded((id, patch) => writeWorkflow(() => success({ status: workflow.update(id, patch), statuses: workflow.rows() }))),
+    statusOrder: guarded((category, ids) => writeWorkflow(() => { workflow.reorder(category, ids); return success({ statuses: workflow.rows() }); })),
+    statusRemove: guarded((id, replacement) => writeWorkflow(() => {
       workflow.require(id);
       const used = stmt('SELECT id FROM issues WHERE workflow_status=?').all(id);
       if (used.length && !replacement) throw new WorkflowInvalid('status_in_use');
@@ -1128,6 +1140,7 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     sessionOwners: (key) => stmt('SELECT DISTINCT issue_id AS id FROM issue_sessions WHERE session_key = ? UNION SELECT id FROM issues WHERE session = ?').all(key, key).map((row) => row.id),
     sessionKeys: () => stmt('SELECT DISTINCT session FROM issues WHERE session IS NOT NULL').all().map((row) => row.session),
     onChange(listener) { changeListeners.add(listener); return () => changeListeners.delete(listener); },
+    onWorkflowChange(listener) { workflowListeners.add(listener); return () => workflowListeners.delete(listener); },
     titleRevision: (id) => stmt("SELECT id, at FROM issue_events WHERE issue_id = ? AND (action = 'add' OR json_type(after, '$.title') IS NOT NULL) ORDER BY id DESC LIMIT 1").get(parseId(id)),
     sessionStart: (id, key) => parseJson(stmt("SELECT data FROM issue_log WHERE issue_id = ? AND kind = 'session' AND actor = 'dudu' AND json_extract(data, '$.key') = ? AND json_extract(data, '$.provider') IS NOT NULL ORDER BY id LIMIT 1").get(parseId(id), key)?.data),
     initialSelection(rawId) {
@@ -1186,6 +1199,7 @@ export function createIssues({ file, now = Date.now, lifecycleState = () => null
     inbox,
     close() {
       changeListeners.clear();
+      workflowListeners.clear();
       if (db.isOpen) db.close();
     },
   };

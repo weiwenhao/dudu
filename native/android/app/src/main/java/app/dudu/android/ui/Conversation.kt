@@ -861,11 +861,51 @@ private fun MessageView(message: Message, state: UiState, model: DuduViewModel, 
             }
             if (showsProcess && message.reasoning.isNotBlank()) {
                 var expanded by remember(message.id) { mutableStateOf(false) }
-                TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
-                    Text(w("思考过程"), style = MaterialTheme.typography.labelMedium)
+                var expandedReasoning by remember(message.id) { mutableStateOf("") }
+                var nextReasoningOffset by remember(message.id) { mutableStateOf<Int?>(null) }
+                var reasoningLoading by remember(message.id) { mutableStateOf(false) }
+                val reasoningMore = raw.optBoolean("reasoningMore")
+                fun loadReasoning(offset: Int) {
+                    if (reasoningLoading) return
+                    coroutine.launch {
+                        reasoningLoading = true
+                        try {
+                            val params = json("offset" to offset)
+                            if (!raw.isNull("reasoningSeq")) params.put("seq", raw.getLong("reasoningSeq"))
+                            else if (!raw.isNull("reasoningLiveId")) params.put("liveId", raw.getString("reasoningLiveId"))
+                            else return@launch
+                            val page = model.read("session.thinking", params)
+                            expandedReasoning = if (offset == 0) page.optString("text") else expandedReasoning + page.optString("text")
+                            nextReasoningOffset = if (page.isNull("nextOffset")) null else page.getInt("nextOffset")
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            model.failureToast((error as? ApiFailure)?.code ?: "CONNECTION_FAILED")
+                        } finally {
+                            reasoningLoading = false
+                        }
+                    }
+                }
+                TextButton(onClick = {
+                    expanded = !expanded
+                    if (expanded && reasoningMore && expandedReasoning.isEmpty()) loadReasoning(0)
+                }, contentPadding = PaddingValues(0.dp)) {
+                    Text(w("思考过程"), style = MaterialTheme.typography.labelMedium, color = chatTertiary())
                     Glyph(if (expanded) DuduGlyphs.up else DuduGlyphs.down, size = 14)
                 }
-                if (expanded) Markdown(message.reasoning, compact = true)
+                if (expanded) {
+                    Markdown(if (expandedReasoning.isEmpty()) message.reasoning else expandedReasoning, compact = true)
+                    if (reasoningLoading) {
+                        DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = chatTertiary())
+                    }
+                    if (nextReasoningOffset != null) {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(
+                            enabled = !reasoningLoading, role = Role.Button,
+                            onClick = { nextReasoningOffset?.let(::loadReasoning) }), contentAlignment = Alignment.Center) {
+                            if (reasoningLoading) DeliveryLoadingMark(modifier = Modifier.size(16.dp), color = chatTertiary())
+                            else Text(w("加载更多"), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = chatTertiary())
+                        }
+                    }
+                }
             }
             if (message.text.isNotBlank()) {
                 if (own) PendingMessage(message.pending) {

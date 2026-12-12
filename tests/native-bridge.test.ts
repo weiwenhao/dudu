@@ -1150,6 +1150,164 @@ test('a conversation anchor survives a tool-heavy tail and tool descriptions tra
   }
 });
 
+test('compact tool history keeps reply text and summaries, then reads tool details only when opened', async () => {
+  const records = [];
+  const callIDs = [];
+  for (let index = 0; index < 12; index++) {
+    const callId = `call-${index}`;
+    callIDs.push(callId);
+    const seq = index * 3 + 1;
+    const args = {
+      description: `Check item ${index}`,
+      command: `private-command-${index}`,
+    };
+    records.push(surface('assistant/message', seq, seq, { turn: 1, step: index + 1, message: {
+      id: `message-${index}`,
+      content: [
+        { type: 'text', text: `Visible reply ${index}` },
+        { type: 'tool-call', id: callId, name: 'shell', arguments: args },
+        { type: 'tool-result', id: callId, text: `embedded-result-${index}-${'x'.repeat(4096)}` },
+      ],
+    } }));
+    records.push(surface('tool/call', seq + 1, seq + 1, {
+      turn: 1, step: index + 1, callId, name: 'shell', arguments: args,
+    }));
+    records.push(surface('tool/result', seq + 2, seq + 2, {
+      turn: 1, step: index + 1,
+      message: { toolCallId: callId, content: [{ type: 'text', text: JSON.stringify({ output: `opened-result-${index}` }) }] },
+    }));
+  }
+  const cursor = records.at(-1).event.seq;
+  const { bridge } = makeHarness({
+    snapshot: { type: 'snapshot', cursor, records, projections: { values: {} } },
+    responses: {
+      'session/page': ({ beforeSeq, throughSeq }) => ({
+        records: records.filter(({ event }) => event.seq < beforeSeq && event.seq <= throughSeq),
+      }),
+    },
+  });
+  const open = async (capabilities) => {
+    const connection = attachmentConnection();
+    connection.client = { capabilities };
+    const detail = await bridge.dispatch('session.watch', {
+      id: 'session-1', transcript: true, watchId: crypto.randomUUID(),
+    }, connection, { watchGeneration: connection.watchGeneration });
+    return { connection, detail };
+  };
+  const old = await open(['conversation.sync']);
+  const compact = await open(['conversation.sync', 'conversation.tools.compact']);
+  try {
+    const oldTranscript = old.detail.transcript;
+    const transcript = compact.detail.transcript;
+    assert.equal(oldTranscript.entries[0].text.includes('embedded-result-0'), true,
+      'an already shipped sync client keeps its existing transcript content');
+    assert.equal(transcript.entries[0].text, 'Visible reply 0');
+    assert.equal(transcript.entries[0].calls[0].detail, 'Check item 0');
+    assert.equal(transcript.entries[0].calls[0].seq, 2);
+    assert.equal(Object.hasOwn(transcript.entries[0].calls[0], 'resultSeq'), false);
+    assert.equal(transcript.tools, undefined);
+    assert.equal(JSON.stringify(transcript).includes('private-command-0'), false);
+    assert.equal(JSON.stringify(transcript).includes('embedded-result-0'), false);
+    assert.ok(Buffer.byteLength(JSON.stringify(transcript)) < Buffer.byteLength(JSON.stringify(oldTranscript)) - 40_000,
+      'the repeated result text and tool reference index dominate this sample');
+
+    const opened = await bridge.dispatch('session.tool', {
+      id: 'session-1', callId: callIDs[0], seq: 2,
+    }, compact.connection);
+    assert.equal(opened.input.text, 'private-command-0');
+    assert.equal(opened.output.text, '{"output":"opened-result-0"}');
+    assert.equal(JSON.stringify(opened.output).includes('x'.repeat(200)), false,
+      'opening details reads only the requested tool result, never adjacent history events');
+  } finally {
+    await Promise.all([old.connection.stopWatch(), compact.connection.stopWatch()]);
+  }
+});
+
+test('compact live tool calls publish only the one-line summary', async () => {
+  const snapshot = {
+    type: 'snapshot', cursor: 0, records: [], projections: { values: {} },
+    assistantStream: {
+      revision: 0,
+      activeAttempt: {
+        attemptId: 'tool-attempt', nextIndex: 2,
+        stream: [
+          { index: 0, chunk: { type: 'block-start', index: 0, blockType: 'tool-call' } },
+          { index: 1, chunk: { type: 'block-end', index: 0, block: {
+            type: 'tool-call', id: 'live-call', name: 'shell',
+            arguments: { description: 'Check the live result', command: `private-command-${'x'.repeat(2_000)}` },
+          } } },
+        ],
+      },
+    },
+  };
+  const { bridge } = makeHarness({ snapshot });
+  const detail = await bridge.dispatch('session.open', { id: 'session-1', transcript: true }, {
+    client: { capabilities: ['conversation.sync', 'conversation.tools.compact'] },
+  });
+  assert.deepEqual(detail.transcript.live.calls[0], {
+    id: 'live-call', name: 'shell', activity: 'tools', detail: 'Check the live result',
+  });
+  assert.equal(JSON.stringify(detail.transcript).includes('private-command-'), false);
+});
+
+test('compact thinking sends a short row summary and pages the full text only when expanded', async () => {
+  const reasoning = `${'reasoning detail '.repeat(600)}end`;
+  const liveReasoning = `**正在思考** ${'live detail '.repeat(100)}`;
+  const record = surface('assistant/message', 1, 100, { turn: 1, step: 1, message: {
+    id: 'assistant-1', content: [{ type: 'reasoning', text: reasoning }, { type: 'text', text: 'Answer' }],
+  } });
+  const { bridge } = makeHarness({
+    snapshot: {
+      type: 'snapshot', cursor: 1, records: [record], projections: { values: {} },
+      assistantStream: { revision: 1, activeAttempt: {
+        attemptId: 'live-reasoning', nextIndex: 2, stream: [
+          { index: 0, chunk: { type: 'block-start', index: 0, blockType: 'reasoning' } },
+          { index: 1, chunk: { type: 'block-end', index: 0, block: { type: 'reasoning', text: liveReasoning } } },
+        ],
+      } },
+    },
+    responses: { 'session/page': ({ beforeSeq, throughSeq }) => ({
+      records: [record].filter(({ event }) => event.seq < beforeSeq && event.seq <= throughSeq),
+    }) },
+  });
+  const open = async (capabilities) => {
+    const connection = attachmentConnection();
+    connection.client = { capabilities };
+    const detail = await bridge.dispatch('session.watch', {
+      id: 'session-1', transcript: true, watchId: crypto.randomUUID(),
+    }, connection, { watchGeneration: connection.watchGeneration });
+    return { connection, detail };
+  };
+  const compact = await open(['conversation.sync', 'conversation.thinking.lazy']);
+  const legacy = await open(['conversation.sync']);
+  try {
+    const entry = compact.detail.transcript.entries[0];
+    assert.equal(entry.reasoning.length <= 160, true);
+    assert.equal(entry.reasoningMore, true);
+    assert.equal(entry.reasoningSeq, 1);
+    assert.equal(JSON.stringify(compact.detail).includes(reasoning), false);
+    assert.equal(compact.detail.transcript.live.reasoning.length <= 160, true);
+    assert.equal(JSON.stringify(compact.detail).includes(liveReasoning), false);
+    assert.equal(legacy.detail.transcript.entries[0].reasoning, reasoning,
+      'clients without the opt-in keep the existing full reasoning shape');
+
+    const first = await bridge.dispatch('session.thinking', { id: 'session-1', seq: 1 }, compact.connection);
+    const second = await bridge.dispatch('session.thinking', {
+      id: 'session-1', seq: 1, offset: first.nextOffset,
+    }, compact.connection);
+    assert.equal(first.text + second.text, reasoning);
+    const livePage = await bridge.dispatch('session.thinking', {
+      id: 'session-1', liveId: 'live-reasoning',
+    }, compact.connection);
+    assert.equal(livePage.text, liveReasoning);
+    assert.equal(livePage.nextOffset, liveReasoning.length, 'a live read can ask for bytes added after this page');
+    await assert.rejects(bridge.dispatch('session.thinking', { id: 'session-1', seq: 1 }, legacy.connection),
+      { code: 'UNSUPPORTED' });
+  } finally {
+    await Promise.all([compact.connection.stopWatch(), legacy.connection.stopWatch()]);
+  }
+});
+
 test('assistant video links preview and stream only from the exact watched reply', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dudu-video-reply-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));

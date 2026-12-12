@@ -306,7 +306,7 @@ private fun BoardPage(state: UiState, model: DuduViewModel, openDrawer: () -> Un
             }
             if (showingFilters) {
                 BoardFilterSheet(home, scoped, filters, close = { showingFilters = false },
-                    reset = model::resetBoardFilters, toggle = model::toggleBoardFilter)
+                    reset = model::resetBoardFilters, toggle = model::toggleBoardFilter, configStatuses = state.configStatuses)
             }
             if (showingProperties) {
                 BoardDisplaySheet(state.boardDisplayProperties, close = { showingProperties = false },

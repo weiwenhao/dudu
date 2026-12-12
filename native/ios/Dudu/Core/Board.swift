@@ -97,7 +97,7 @@ struct BoardConversation: Codable, Identifiable, Equatable, Sendable {
     }
 
     mutating func projectMessages() {
-        guard let read = messageRead else { return }
+        guard messageRead != nil else { return }
         if let previewSeq, let message = messageEntries?.first(where: { $0.seq == Double(previewSeq) }) {
             let text = message.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !text.isEmpty {
@@ -105,9 +105,14 @@ struct BoardConversation: Codable, Identifiable, Equatable, Sendable {
             }
             receivedAt = message.time ?? receivedAt
         }
-        unread = read.manual || (readSeq > read.through
-            && (read.kind != "message" || messageEntries?.contains { $0.seq == Double(readSeq) } == true))
+        unread = projectedUnread
         if sessionState != .processing { sessionState = unread ? .unread : .idle }
+    }
+
+    var projectedUnread: Bool {
+        guard let read = messageRead else { return unread }
+        return read.manual || (readSeq > read.through
+            && (read.kind != "message" || messageEntries?.contains { $0.seq == Double(readSeq) } == true))
     }
 
     func retainingMessages(from previous: Self) -> Self {
@@ -140,7 +145,7 @@ extension BoardConversation {
         deepSleep = try values.decode(Bool.self, forKey: .deepSleep)
         unread = try values.decodeIfPresent(Bool.self, forKey: .unread) ?? false
         readSeq = try values.decode(Int.self, forKey: .readSeq)
-        pinned = try values.decode(Bool.self, forKey: .pinned)
+        pinned = try values.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         previewSeq = try values.decodeIfPresent(Int.self, forKey: .previewSeq)
         previewEntryId = try values.decodeIfPresent(String.self, forKey: .previewEntryId)
         messageRead = try values.decodeIfPresent(BoardMessageRead.self, forKey: .messageRead)
@@ -208,6 +213,7 @@ struct BoardAnswer: Decodable, Sendable {
     var syncCursor: String?
     var syncBase: String?
     var patches: [ListDelta<BoardConversation>]?
+    var rowPatches: [BoardRowPatch]?
 }
 
 private struct IssueAnswer: Decodable, Sendable {
@@ -393,7 +399,7 @@ final class BoardModel: ObservableObject {
         var prepared: [BoardTab: [BoardConversation]] = [:]
         for (key, rows) in snapshot.conversationsByTab {
             if let tab = BoardTab(rawValue: key) {
-                prepared[tab] = await previewPreparation.prepare(rows)
+                prepared[tab] = await previewPreparation.prepare(rows, pins: snapshot.pins, sortByRecency: snapshot.syncCursor != nil)
             }
         }
         guard !Task.isCancelled, reset == resetID else { return }
@@ -404,7 +410,8 @@ final class BoardModel: ObservableObject {
         // The rows are the board the computer gave that name to, so the next read says it, and a board that did not change is not sent again (a cache written before it was kept has none).
         boardVersion = snapshot.boardVersion
         syncCursor = snapshot.syncCursor
-        boardBaseRows = boardVersion != nil || syncCursor != nil ? prepared[.all] : nil
+        boardBaseRows = syncCursor != nil ? snapshot.conversationsByTab[BoardTab.all.rawValue]
+            : boardVersion != nil ? prepared[.all] : nil
         boardBasePins = snapshot.pins
         boardVersionRevision = mutationRevision
         savedSnapshot = snapshot
@@ -416,13 +423,17 @@ final class BoardModel: ObservableObject {
     /// Keychain (`BoardWakeRecord`), which is turned into a snapshot, kept in the App's cache too, and returned.
     private func newestWrittenSnapshot(for computerID: String) async throws -> BoardSnapshot? {
         let own = try await storage.load(for: computerID)
-        guard let file = await BoardWakeRecord.read(computerID: computerID, from: wakeStore), file.savedAt > (own?.savedAt ?? .distantPast),
+        guard let file = await BoardWakeRecord.read(computerID: computerID, from: wakeStore),
+              file.isNewer(than: own?.syncCursor, at: own?.savedAt ?? .distantPast),
               let answer = try? await json.decode(BoardAnswer.self, from: file.answer),
-              answer.outcome == "success", let rows = answer.conversations else { return own }
+              answer.outcome == "success", let rows = answer.conversations else {
+            await own?.shareWithNotificationExtension(using: wakeStore)
+            return own
+        }
         DuduLog.record("board.wake.service", state: "adopted")
         let prepared = await previewPreparation.prepare(rows)
         let snapshot = BoardSnapshot(
-            computerID: computerID, conversationsByTab: [BoardTab.all.rawValue: prepared], pins: answer.pins ?? [],
+            computerID: computerID, conversationsByTab: [BoardTab.all.rawValue: answer.syncCursor == nil ? prepared : rows], pins: answer.pins ?? [],
             unreadCount: BoardConversation.unreadSessionCount(in: prepared), filterStatuses: answer.statuses ?? [], savedAt: file.savedAt,
             boardVersion: answer.version, syncCursor: answer.syncCursor
         )
@@ -440,12 +451,13 @@ final class BoardModel: ObservableObject {
         // What the notification extension did the last time it ran (its own log cannot be reached): said once in the App's log.
         if let run = await BoardWakeStatus.load(from: wakeStore), run.at > loggedServiceRun {
             loggedServiceRun = run.at
-            DuduLog.record("board.service.last", elapsedMs: run.elapsedMs, state: run.written ? "written" : "failed", code: run.failure)
+            DuduLog.record("board.service.last", elapsedMs: run.elapsedMs, state: run.written ? "written" : run.failure == nil ? "same" : "failed", code: run.failure)
         }
         guard reset == resetID, refreshID == nil, changing.isEmpty, visibleReads.isEmpty,
               let snapshot = try? await newestWrittenSnapshot(for: computerID),
                reset == resetID, refreshID == nil, changing.isEmpty, visibleReads.isEmpty,
-              let wrote = snapshot.savedAt, wrote > (savedSnapshot?.savedAt ?? .distantPast),
+               let wrote = snapshot.savedAt,
+               BoardWakeRecord.isNewer(cursor: snapshot.syncCursor, at: wrote, than: syncCursor, at: savedSnapshot?.savedAt ?? .distantPast),
               snapshot != savedSnapshot else { return }
         DuduLog.record("board.wake.adopt", state: "newer")
         await apply(snapshot, reset: reset)
@@ -461,7 +473,7 @@ final class BoardModel: ObservableObject {
             conversationsByTab: synced.map { [BoardTab.all.rawValue: $0] }
                 ?? Dictionary(uniqueKeysWithValues: conversationsByTab.map { ($0.key.rawValue, $0.value) }),
             pins: synced == nil ? pinOrder : boardBasePins,
-            unreadCount: synced.map { BoardConversation.unreadSessionCount(in: $0) } ?? unreadCount,
+            unreadCount: synced.map { Set($0.filter(\.projectedUnread).compactMap(\.sessionId)).count } ?? unreadCount,
             filterStatuses: filterStatuses, savedAt: Date(),
             // Only while the rows are the computer's own (nothing was changed here since they were read).
             boardVersion: boardVersionRevision == mutationRevision ? boardVersion : nil, syncCursor: synced == nil ? nil : syncCursor
@@ -472,8 +484,10 @@ final class BoardModel: ObservableObject {
         let reset = resetID
         writeTask = Task {
             await precedingWrite?.value
-            do { try await storage.save(snapshot) }
-            catch {
+            do {
+                try await storage.save(snapshot)
+                if reset == resetID { await snapshot.shareWithNotificationExtension(using: wakeStore) }
+            } catch {
                 if reset == resetID, savedSnapshot == snapshot { savedSnapshot = nil }
                 DuduLog.networkFailure("board.cache.save.fail", error: error)
             }
@@ -550,40 +564,40 @@ final class BoardModel: ObservableObject {
                 }
                 return
             }
-            var answer = try await json.decode(BoardAnswer.self, from: value)
+            var answer = try await json.decode(BoardAnswer.self, from: BoardRowPatch.expandSnapshot(value))
             guard !Task.isCancelled, reset == resetID, revision == mutationRevision,
                   connection == store.connectionRevision else { return }
             guard answer.outcome == "success" else { throw DuduFailure.protocolError }
             let patches = sync ? answer.patches : answer.delta.map { [$0] }
             let patchBase = sync ? answer.syncBase : answer.delta?.base
             var merged: [BoardConversation]?
-            if let patches {
+            if patches != nil || answer.rowPatches != nil {
                 if let known, patchBase == known, let held = boardBaseRows {
-                    merged = await applyPatches(patches, to: held)
+                    if let fields = answer.rowPatches, sync {
+                        merged = try? await previewPreparation.apply(fields, to: held)
+                    } else if let patches {
+                        merged = applyPatches(patches, to: held)
+                    }
                 }
                 if merged == nil {
                     DuduLog.record("board.delta.refused", level: "warn")
                     parameters[requestKey] = nil
-                    answer = try await json.decode(BoardAnswer.self, from: try await store.request("board.list", parameters))
+                    let full = try await store.request("board.list", parameters)
+                    answer = try await json.decode(BoardAnswer.self, from: BoardRowPatch.expandSnapshot(full))
                     guard !Task.isCancelled, reset == resetID, revision == mutationRevision,
                           connection == store.connectionRevision else { return }
                     guard answer.outcome == "success" else { throw DuduFailure.protocolError }
                 }
             }
-            var conversations: [BoardConversation]
-            if let merged {
-                conversations = merged
-            } else {
-                guard let whole = answer.conversations else {
-                    DuduLog.record("board.contract.mismatch", level: "warn", state: "chat_layout_missing")
-                    throw DuduFailure.protocolError
-                }
-                conversations = await previewPreparation.prepare(whole)
+            guard let rows = merged ?? answer.conversations else {
+                DuduLog.record("board.contract.mismatch", level: "warn", state: "chat_layout_missing")
+                throw DuduFailure.protocolError
             }
+            var conversations = await previewPreparation.prepare(rows, pins: answer.pins ?? [], sortByRecency: answer.syncCursor != nil)
             guard !Task.isCancelled, reset == resetID, revision == mutationRevision,
                   connection == store.connectionRevision else { return }
             syncCursor = sync ? answer.syncCursor : nil
-            boardBaseRows = answer.version != nil || syncCursor != nil ? conversations : nil
+            boardBaseRows = syncCursor != nil ? rows : answer.version != nil ? conversations : nil
             boardBasePins = answer.pins ?? []
             // A poll may race a read request. Retain immediate feedback only through that
             // exact delivered sequence, while allowing other sessions to keep updating.
@@ -614,7 +628,7 @@ final class BoardModel: ObservableObject {
         }
     }
 
-    private func applyPatches(_ patches: [ListDelta<BoardConversation>], to held: [BoardConversation]) async -> [BoardConversation]? {
+    private func applyPatches(_ patches: [ListDelta<BoardConversation>], to held: [BoardConversation]) -> [BoardConversation]? {
         guard !patches.isEmpty else { return nil }
         var rows = held
         for patch in patches {
@@ -623,7 +637,7 @@ final class BoardModel: ObservableObject {
             }) else { return nil }
             rows = merged
         }
-        return await previewPreparation.prepare(rows)
+        return rows
     }
 
     func setPinned(_ entry: BoardConversation, using store: DuduStore) async {

@@ -39,3 +39,70 @@ extension ListDelta {
         return result.count == count ? result : nil
     }
 }
+
+/// Board changes by identity. A null field clears it; the issue object can also be patched by field.
+struct BoardRowPatch: Decodable, Sendable {
+    let rows: [[String: JSONValue]]
+    let removed: [String]
+    let count: Int
+
+    func apply<Row>(to held: [Row], id: (Row) -> String?, merge: (Row?, [String: JSONValue]) throws -> Row) throws -> [Row] {
+        var byID: [String: Row] = [:]
+        var order: [String] = []
+        for row in held {
+            guard let key = id(row), !key.isEmpty, byID.updateValue(row, forKey: key) == nil else { throw DuduFailure.protocolError }
+            order.append(key)
+        }
+        let gone = Set(removed)
+        guard gone.count == removed.count, gone.allSatisfy({ byID[$0] != nil }) else { throw DuduFailure.protocolError }
+        for key in gone { byID[key] = nil }
+        order.removeAll { gone.contains($0) }
+        var changed = Set<String>()
+        for patch in rows {
+            guard let key = patch["id"]?.stringValue, !key.isEmpty, !gone.contains(key), changed.insert(key).inserted else {
+                throw DuduFailure.protocolError
+            }
+            if byID[key] == nil { order.append(key) }
+            byID[key] = try merge(byID[key], patch)
+        }
+        guard byID.count == count else { throw DuduFailure.protocolError }
+        return order.compactMap { byID[$0] }
+    }
+
+    static func merge(_ fields: [String: JSONValue], into previous: JSONValue?) -> JSONValue {
+        var result = previous?.objectValue ?? [:]
+        for (key, value) in fields {
+            if key == "issue", let edits = value.objectValue, var issue = result[key]?.objectValue {
+                for (field, edited) in edits { issue[field] = edited == .null ? nil : edited }
+                result[key] = .object(issue)
+            } else {
+                result[key] = value == .null ? nil : value
+            }
+        }
+        return .object(result)
+    }
+
+    static func expandSnapshot(_ value: JSONValue) throws -> JSONValue {
+        guard var snapshot = value.objectValue, let compact = snapshot.removeValue(forKey: "compactRows") else { return value }
+        guard let rows = compact.arrayValue, snapshot["pins"]?.arrayValue != nil else { throw DuduFailure.protocolError }
+        snapshot["conversations"] = .array(try rows.map { row in
+            guard var fields = row.objectValue else { throw DuduFailure.protocolError }
+            if var issue = fields["issue"]?.objectValue {
+                if issue["id"] == nil, let id = fields["id"]?.stringValue, id.hasPrefix("issue:"),
+                   let number = Int(id.dropFirst("issue:".count)) {
+                    issue["id"] = .number(Double(number))
+                }
+                issue["title"] = issue["title"] ?? fields["title"]
+                issue["sessionId"] = issue["sessionId"] ?? fields["sessionId"]
+                issue["statusType"] = issue["statusType"] ?? issue["status"]
+                issue["priority"] = issue["priority"] ?? .string("none")
+                fields["issue"] = .object(issue)
+            }
+            fields["sessionState"] = fields["sessionState"] ?? .string("idle")
+            fields["deepSleep"] = fields["deepSleep"] ?? .bool(false)
+            fields["readSeq"] = fields["readSeq"] ?? .number(-1)
+            return .object(fields)
+        })
+        return .object(snapshot)
+    }
+}

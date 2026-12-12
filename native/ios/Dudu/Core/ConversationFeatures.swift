@@ -233,8 +233,17 @@ extension Transcript {
         if let live, var next = combined.live, live.id == next.id {
             if let suffix = next.textAppend { next.text = (live.text ?? "") + suffix }
             if let suffix = next.reasoningAppend { next.reasoning = (live.reasoning ?? "") + suffix }
+            if let delta = next.callsDelta {
+                var calls = (live.calls ?? []).filter { !delta.removed.contains($0.id) }
+                for call in delta.upsert {
+                    if let index = calls.firstIndex(where: { $0.id == call.id }) { calls[index] = call }
+                    else { calls.append(call) }
+                }
+                next.calls = calls
+            }
             next.textAppend = nil
             next.reasoningAppend = nil
+            next.callsDelta = nil
             combined.live = next
         }
         combined.throughSeq = newer.throughSeq

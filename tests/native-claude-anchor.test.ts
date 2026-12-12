@@ -85,7 +85,7 @@ test('a prompt that rewinds to a message before the part that was read is refuse
   assert.deepEqual(full.turns.map((turn: any) => turn.prompt), ['first', 'back to the start'], 'the whole read places the rewind');
 });
 
-test('a linked Claude transcript that counts as large is synchronized from its last imported message: only what came after it is written', async (t) => {
+for (const indexed of [false, true]) test(`large Claude synchronization appends only the new turn (${indexed ? 'indexed' : 'legacy'} storage)`, async (t) => {
   const base = mkdtempSync(join(tmpdir(), 'dudu-claude-sync-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const sid = '11111111-2222-3333-4444-555555555555';
@@ -96,19 +96,53 @@ test('a linked Claude transcript that counts as large is synchronized from its l
   write([prompt('u1', null, 'first'), reply('a1', 'u1', 'one', 'm1'), prompt('u2', 'a1', 'second'), reply('a2', 'u2', 'two', 'm2')]);
   // A fake DSH: the session log is kept in memory, and is what the synchronization reads and appends to.
   const stored = new Map<string, { header: any; events: any[] }>();
+  const pendingReads: Array<[number, number]> = [];
+  let advanceBeforeWrite = indexed;
+  const handleFor = (entry: { events: any[] }) => ({
+    read: async (start: number, length: number) => {
+      if (indexed) {
+        assert.ok(Number.isSafeInteger(start) && length <= 128, 'only bounded ranges are read');
+        pendingReads.push([start, length]);
+      }
+      return { events: entry.events.slice(start, start + length) };
+    },
+    append: async (events: any[]) => {
+      assert.equal(events[0]?.seq, entry.events.length);
+      entry.events.push(...events);
+    },
+    flush: async () => {},
+    close: async () => {},
+  });
   const store = {
-    stat: async (sessionId: string) => (stored.has(sessionId) ? { header: stored.get(sessionId)!.header } : undefined),
+    stat: async (sessionId: string) => {
+      const entry = stored.get(sessionId);
+      return entry && { header: entry.header, revision: String(entry.events.length), ...(indexed ? { eventCount: entry.events.length } : {}) };
+    },
     create: async (header: any) => {
       const entry = { header, events: [] as any[] };
       stored.set(header.id, entry);
       return { append: async (events: any[]) => { entry.events.push(...events); }, flush: async () => {}, close: async () => {} };
     },
     open: async (sessionId: string) => {
+      assert.equal(indexed, false, 'an indexed synchronization never opens the complete DSH journal');
       const entry = stored.get(sessionId)!;
-      return { read: async () => ({ events: [...entry.events] }), append: async (events: any[]) => { entry.events.push(...events); }, flush: async () => {}, close: async () => {} };
+      return { ...handleFor(entry), read: async () => ({ events: [...entry.events] }) };
     },
+    ...(indexed ? {
+      openAtRevision: async (sessionId: string, access: string, revision: string) => {
+        const entry = stored.get(sessionId)!;
+        if (access === 'write' && advanceBeforeWrite) {
+          advanceBeforeWrite = false;
+          entry.events.push({ type: 'session/title', seq: entry.events.length, time: Date.now(), data: { title: 'concurrent rename' } });
+        }
+        return String(entry.events.length) === revision ? handleFor(entry) : undefined;
+      },
+    } : {}),
   };
-  const query = { readSession: async (sessionId: string) => ({ header: stored.get(sessionId)!.header, events: [...stored.get(sessionId)!.events] }) };
+  const query = { readSession: async (sessionId: string) => {
+    assert.equal(indexed, false, 'anchor lookup does not observe the complete DSH journal');
+    return { header: stored.get(sessionId)!.header, events: [...stored.get(sessionId)!.events] };
+  } };
   const registry = { create: async (path: string) => ({ id: 'ws-1', path, attachSession: async () => {} }) };
   const links = await createLinkStore(join(base, 'state'));
   t.after(async () => { await links.flush(); });
@@ -124,14 +158,30 @@ test('a linked Claude transcript that counts as large is synchronized from its l
   const loaded: any = await service.load({ provider: 'claude', id: sid });
   await links.flush();
   const imported = (events: any[]) => events.filter((event) => event.type === 'user/message').map((event) => event.data.id);
-  assert.ok(imported(stored.get(loaded.sessionId)!.events).includes(`dudu-native:claude:${sid}:u2`));
+  const entry = stored.get(loaded.sessionId)!;
+  assert.ok(imported(entry.events).includes(`dudu-native:claude:${sid}:u2`));
+  if (indexed) {
+    const prefixLength = 500;
+    entry.events = [
+      ...Array.from({ length: prefixLength }, (_, seq) => ({ type: 'session/title', seq, time: 0, data: { title: 'older' } })),
+      ...entry.events.map(event => ({ ...event, seq: event.seq + prefixLength,
+        ...(event.sourceEventSeqs ? { sourceEventSeqs: event.sourceEventSeqs.map((seq: number) => seq + prefixLength) } : {}),
+      })),
+    ];
+  }
   // Claude Code writes two more messages to the same conversation.
   write([prompt('u1', null, 'first'), reply('a1', 'u1', 'one', 'm1'), prompt('u2', 'a1', 'second'), reply('a2', 'u2', 'two', 'm2'),
-    prompt('u3', 'a2', 'third'), reply('a3', 'u3', 'three', 'm3')]);
-  const result: any = await service.sync({ sessionIds: [loaded.sessionId] });
+    prompt('u3', 'a2', indexed ? 'second' : 'third'), reply('a3', 'u3', 'three', 'm3')]);
+  if (indexed) {
+    const raced = await service.sync({ sessionIds: [loaded.sessionId], fresh: true });
+    assert.deepEqual(raced.updated, []);
+    assert.ok(!imported(entry.events).includes(`dudu-native:claude:${sid}:u3`));
+  }
+  const result: any = await service.sync({ sessionIds: [loaded.sessionId], fresh: indexed });
   assert.deepEqual(result.updated, [loaded.sessionId]);
   const after = imported(stored.get(loaded.sessionId)!.events);
   assert.ok(after.includes(`dudu-native:claude:${sid}:u3`), 'the new turn is written');
   assert.equal(after.filter((id) => id === `dudu-native:claude:${sid}:u2`).length, 1, 'the message already there is not written again');
+  if (indexed) assert.ok(pendingReads.length > 0 && pendingReads.every(([start]) => start > 0));
   assert.ok(warnings.some((line) => line.includes('Claude sync of a large transcript') && line.includes('searched')), 'the synchronization says how much it read');
 });

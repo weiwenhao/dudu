@@ -12,9 +12,10 @@ import { createWebPageHttp } from './web-page-http.mjs';
 import { createNativeNotifications } from './native-notifications.mjs';
 import { createAnswerLog } from './answer-log.mjs';
 import { createBoardChanges, pushesDirectly, pushesThroughRelay, RELAY_BOARD_GAP_MS } from './native-board-changes.mjs';
-import { BOARD_MESSAGES, BOARD_SYNC } from './native-board-sync.mjs';
-import { CONVERSATION_SYNC } from './native-conversation-sync.mjs';
+import { BOARD_FIELDS, BOARD_MESSAGES, BOARD_SYNC } from './native-board-sync.mjs';
+import { COMPACT_TOOL_REFERENCES, CONVERSATION_SYNC } from './native-conversation-sync.mjs';
 import { createNativeListUpdates } from './native-list-updates.mjs';
+import { CONFIG_VERSION } from './native-config.mjs';
 import { isIntakeSession } from './assistant/home/intake-session.mjs';
 import { createBoardWake } from './native-board-wake.mjs';
 import { createWakeLog } from './wake-log.mjs';
@@ -171,6 +172,7 @@ export async function createDuduControl({
     bridge = injectedDispatch ? undefined : createNativeBridge({
       rpc, pages, navigation, conversationReads, fileTransfers, questionBridge, codexSpeed, sessionActivity, acknowledgeRead,
       sessionSearch, assistantConversation, assistant, board, duduPages, notifications, foreground, submission, handoffs,
+      boardJournalFolder: folder,
       onBoardUpdate: () => server?.wakeBoardPolls?.(),
     });
     const read = injectedDispatch ?? bridge.dispatch;
@@ -205,7 +207,8 @@ export async function createDuduControl({
       runRequest,
       relayInfo,
       answerLog: createAnswerLog(folder),
-      capabilities: bridge ? ['web.pages', ...(httpPages ? ['web.http'] : []), 'lists.push', CONVERSATION_SYNC, ...(bridge.boardSync ? [BOARD_SYNC, BOARD_MESSAGES] : [])] : [],
+      capabilities: bridge ? ['web.pages', ...(httpPages ? ['web.http'] : []), 'lists.push', CONVERSATION_SYNC, COMPACT_TOOL_REFERENCES,
+        ...(bridge.boardSync ? [BOARD_SYNC, BOARD_MESSAGES, BOARD_FIELDS] : []), ...(typeof board?.issues === 'function' ? [CONFIG_VERSION] : [])] : [],
     });
   } catch (error) {
     bridge?.boardSync?.close();
@@ -342,6 +345,10 @@ export async function createDuduControl({
   }
 
   const stopInboxChanges = subscribeInbox?.(inboxChanges.changed);
+  function configChanged() {
+    bridge?.boardSync?.changed();
+    server.broadcast?.('config.changed', {}, (connection) => understands(connection.client, CONFIG_VERSION));
+  }
   return {
     server,
     devices,
@@ -350,6 +357,7 @@ export async function createDuduControl({
     save,
     setRelay,
     boardChanged: () => { boardChanges.changed(); relayBoardChanges.changed(); },
+    configChanged,
     boardSessionChanged: (id, attention) => { boardChanges.sessionChanged(id, attention); relayBoardChanges.sessionChanged(id, attention); },
     /** A reply or a question nobody has read: told to the phones that are away, as a notice that also wakes their App (native-board-announce.mjs). */
     announce: (event) => boardWake.announce(event),

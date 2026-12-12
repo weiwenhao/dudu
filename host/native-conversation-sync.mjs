@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 
 export const CONVERSATION_SYNC = 'conversation.sync';
+export const COMPACT_TOOL_REFERENCES = 'conversation.tools.compact';
 
 function changedRows(previous, current, key) {
   const byKey = new Map(previous.map((row) => [row[key], row]));
   return current.filter((row) => !isDeepStrictEqual(byKey.get(row[key]), row));
 }
 
-function liveUpdate(previous, current) {
+function liveUpdate(previous, current, compactToolReferences) {
   if (!current || previous?.id !== current.id) return current;
   const next = { ...current };
   for (const field of ['text', 'reasoning']) {
@@ -16,10 +17,18 @@ function liveUpdate(previous, current) {
       delete next[field];
     }
   }
+  if (compactToolReferences && Array.isArray(current.calls)) {
+    const previousCalls = new Map((previous.calls ?? []).map((call) => [call.id, call]));
+    const currentIds = new Set(current.calls.map((call) => call.id));
+    const upsert = current.calls.filter((call) => !isDeepStrictEqual(previousCalls.get(call.id), call));
+    const removed = [...previousCalls.keys()].filter((id) => !currentIds.has(id));
+    delete next.calls;
+    if (upsert.length || removed.length) next.callsDelta = { upsert, removed };
+  }
   return next;
 }
 
-function transcriptUpdate(previous, current) {
+function transcriptUpdate(previous, current, compactToolReferences) {
   // The window can advance while a phone is away. A disjoint window needs
   // a new baseline, with its own backwards pagination boundary.
   if (current.throughSeq < previous.throughSeq || current.beforeSeq > previous.throughSeq + 1) return current;
@@ -30,9 +39,12 @@ function transcriptUpdate(previous, current) {
     entries: changedRows(previous.entries, current.entries, 'id'),
     removed: previous.entries.filter((entry) => entry.seq >= current.beforeSeq && !ids.has(entry.id)).map((entry) => entry.id),
     turns: changedRows(previous.turns, current.turns, 'turn'),
-    tools: Object.fromEntries(Object.entries(current.tools).filter(([id, call]) => !isDeepStrictEqual(previous.tools[id], call))),
+    ...(current.tools ? {
+      tools: Object.fromEntries(Object.entries(current.tools)
+        .filter(([id, call]) => !isDeepStrictEqual(previous.tools?.[id], call))),
+    } : {}),
     hidden: current.hidden?.filter((seq) => !previous.hidden?.includes(seq)),
-    live: liveUpdate(previous.live, current.live),
+    live: liveUpdate(previous.live, current.live, compactToolReferences),
   };
 }
 
@@ -47,12 +59,15 @@ function resumeTranscript(transcript, since, anchor) {
     entries: transcript.entries.filter((entry) => (Number.isSafeInteger(anchor) && entry.seq === anchor) || entry.seq > since || entry.seq < transcript.beforeSeq
       || entry.type === 'command' || entry.handoff),
     turns: transcript.turns.filter((turn) => turn.lastSeq > since || turn.end === undefined),
-    tools: Object.fromEntries(Object.entries(transcript.tools).filter(([, call]) => call.seq > since || call.resultSeq > since)),
+    ...(transcript.tools ? {
+      tools: Object.fromEntries(Object.entries(transcript.tools)
+        .filter(([, call]) => call.seq > since || call.resultSeq > since)),
+    } : {}),
   };
 }
 
 /** One acknowledged baseline and at most one unacknowledged response per watch. */
-export function createConversationSync(watchId, initial, since, read, anchor) {
+export function createConversationSync(watchId, initial, since, read, anchor, { compactToolReferences = false } = {}) {
   const cursor = (sequence) => `${watchId}:${sequence}`;
   const first = structuredClone(initial);
   let baseline = { detail: first, sequence: 0 };
@@ -80,7 +95,7 @@ export function createConversationSync(watchId, initial, since, read, anchor) {
       const sequence = baseline.sequence + 1;
       const reply = {
         ...detail,
-        transcript: transcriptUpdate(baseline.detail.transcript, detail.transcript),
+        transcript: transcriptUpdate(baseline.detail.transcript, detail.transcript, compactToolReferences),
         syncBase: known, conversationCursor: cursor(sequence), watchId,
       };
       pending = { detail, sequence, reply };

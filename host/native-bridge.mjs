@@ -8,11 +8,12 @@ import { createNativeSettings, NATIVE_SETTINGS_METHODS } from './native-settings
 import { NATIVE_NOTIFICATION_METHODS } from './native-notifications.mjs';
 import { createNativeFiles } from './native-files.mjs';
 import { understands } from './native-client.mjs';
+import { CONFIG_VERSION, readNativeConfig } from './native-config.mjs';
 import { versionedNavigation } from './native-navigation.mjs';
 import { versionedAnswer } from './native-answer-version.mjs';
 import { createListHistory, versionedList } from './native-list-delta.mjs';
 import { BOARD_LIST, BOARD_SYNC, createNativeBoardSync, isBoardList } from './native-board-sync.mjs';
-import { CONVERSATION_SYNC, createConversationSync } from './native-conversation-sync.mjs';
+import { COMPACT_TOOL_REFERENCES, CONVERSATION_SYNC, createConversationSync } from './native-conversation-sync.mjs';
 import { createNativeSessionActivity, NATIVE_SESSION_ACTIVITY_METHODS } from './native-session-activity.mjs';
 import { sessionChildren } from './dsh-subagents.mjs';
 import { createNativePages, NATIVE_PAGE_METHODS } from './native-pages.mjs';
@@ -31,7 +32,7 @@ import { NATIVE_TASK_METHODS } from './assistant/tasks/contract.mjs';
 import { AGENTS } from './assistant/home/agent-sessions.mjs';
 import {
   conversationState, deliveredPath, questionsFrom, recordConversationEvent, sessionPerformance,
-  performanceEvent, toolPayload, toolReference, turnPerformance, validateAnswers,
+  performanceEvent, textPage, toolPayload, toolReference, turnPerformance, validateAnswers,
 } from './native-conversation.mjs';
 
 // Pictures that one message of the phone may carry (owner, 2026-11-17: nine, and no limit on their size; the 3 pictures, 10 MB each and 20 MB in all that stood here were never asked for).
@@ -40,6 +41,7 @@ const MAX_IMAGES = 9;
 const MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_ENTRIES = 400;
 const MAX_ENTRY_TEXT = 60_000;
+const COMPACT_THINKING = 'conversation.thinking.lazy';
 const MAX_BOARD_MESSAGE_TEXT = 8_000;
 const MAX_COMPACTION_SUMMARY = 20_000;
 const TOOL_DETAIL_MAX = 160;
@@ -76,6 +78,7 @@ export const NATIVE_METHODS = Object.freeze([
   'session.queue.update',
   'session.page',
   'session.tool',
+  'session.thinking',
   'session.changes',
   'session.diff',
   'session.file',
@@ -97,6 +100,7 @@ export const NATIVE_METHODS = Object.freeze([
   'files.list',
   'files.read',
   'catalog.get',
+  'config.get',
   'navigation.get',
   'assistant.open',
   ...NATIVE_ASSISTANT_METHODS,
@@ -380,7 +384,7 @@ export function summaryFrom(row) {
   };
 }
 
-function messageFromEvent(event, sessionId) {
+function messageFromEvent(event, sessionId, omitToolResults = false) {
   if (!isRecord(event) || !isRecord(event.data) || event.surfaceOp !== 'append') return undefined;
   const data = event.data;
   let message;
@@ -418,7 +422,7 @@ function messageFromEvent(event, sessionId) {
       if (!isRecord(block)) continue;
       if (block.type === 'text' && typeof block.text === 'string') textParts.push(block.text);
       else if (block.type === 'image') textParts.push(nativeText('[图片]'));
-      else if (block.type === 'tool-result' && typeof block.text === 'string') textParts.push(block.text);
+      else if (block.type === 'tool-result' && !omitToolResults && typeof block.text === 'string') textParts.push(block.text);
       else if (block.type === 'reasoning' && typeof block.text === 'string') reasoningParts.push(block.text);
       else if (block.type === 'tool-call') {
         toolCalls.push({
@@ -817,7 +821,8 @@ function appendEvent(state, event, sessionId) {
       state.completedTurns.delete(oldest);
     }
   }
-  const message = state.compactTools && event?.type === 'tool/result' ? undefined : messageFromEvent(event, sessionId);
+  const message = state.compactTools && event?.type === 'tool/result' ? undefined
+    : messageFromEvent(event, sessionId, state.compactToolReferences);
   recordTranscriptEvent(state, event, message, sessionId);
   if (message && !state.compactTools) {
     for (const call of message._toolCalls) {
@@ -1079,6 +1084,12 @@ function videoPreviewFor(entry, cwd) {
   return markdown;
 }
 
+function reasoningSummary(value) {
+  const line = value.split(/\r?\n/u).find((part) => part.trim())?.replaceAll('**', '').trim() ?? '';
+  const characters = Array.from(line);
+  return characters.length > 160 ? `${characters.slice(0, 159).join('')}…` : line;
+}
+
 function transcriptFrom(state, changeCounts, videoLinks, handoffOf) {
   const hidden = state.summary?.id && state.summary.id === assistantId() ? hiddenOf() : null;
   const anchor = state.anchorEntry;
@@ -1104,14 +1115,28 @@ function transcriptFrom(state, changeCounts, videoLinks, handoffOf) {
     }
     if (entry.type !== 'assistant') return entry;
     const videoMarkdown = videoLinks && Number.isSafeInteger(entry.seq) ? videoPreviewFor(entry, cwd) : undefined;
-    if (!entry.calls && !videoMarkdown) return entry;
+    const compactReasoning = state.compactThinking && entry.reasoning
+      ? reasoningSummary(entry.reasoning) : undefined;
+    if (!entry.calls && !videoMarkdown && compactReasoning === undefined) return entry;
+    const calls = entry.calls?.map((call) => {
+      const reference = toolReference(state.conversation, call.id);
+      const compactReference = Object.fromEntries(Object.entries(reference)
+        .filter(([key]) => key !== 'resultSeq'));
+      return {
+        ...call,
+        ...(state.compactToolReferences ? compactReference : reference),
+        status: state.callResults.get(call.id) ?? 'running',
+      };
+    });
     return {
       ...entry,
       ...(videoMarkdown ? { videoMarkdown } : {}),
-      ...(entry.calls ? { calls: entry.calls.map((call) => ({
-        ...call, ...toolReference(state.conversation, call.id),
-        status: state.callResults.get(call.id) ?? 'running',
-      })) } : {}),
+      ...(calls ? { calls } : {}),
+      ...(compactReasoning !== undefined ? {
+        reasoning: compactReasoning,
+        ...(entry.reasoning.length > compactReasoning.length
+          ? { reasoningMore: true, reasoningSeq: entry.seq } : {}),
+      } : {}),
     };
   });
   const turns = [...state.turnTimes].map(([turn, info]) => ({
@@ -1121,7 +1146,19 @@ function transcriptFrom(state, changeCounts, videoLinks, handoffOf) {
     ...(info.outcome ? { outcome: info.outcome } : {}),
     ...state.conversation.turns.get(turn),
   })).slice(-MAX_MESSAGES);
-  const live = liveStep(state);
+  let live = liveStep(state);
+  if (live && state.compactThinking && live.reasoning) {
+    const summary = reasoningSummary(live.reasoning);
+    const reasoningMore = live.reasoning.length > summary.length;
+    live = {
+      ...live,
+      reasoning: summary,
+      ...(reasoningMore ? {
+        reasoningMore: true,
+        reasoningLiveId: live.id.slice('live:'.length),
+      } : {}),
+    };
+  }
   for (const [turn, extra] of state.conversation.turns) {
     if (!turns.some((item) => item.turn === turn)) turns.push({ turn, ...extra });
   }
@@ -1140,7 +1177,9 @@ function transcriptFrom(state, changeCounts, videoLinks, handoffOf) {
     pendingInputs: queueFrom(state.values, 'next-step').filter((message) =>
       (state.values.inbox?.['next-step'] ?? []).some((item) => item.id === message.id && item.source?.kind === 'user')
       && !entries.some((entry) => entry.type === 'user' && entry.id === message.id)),
-    tools: Object.fromEntries([...state.conversation.tools.keys()].map((id) => [id, toolReference(state.conversation, id)])),
+    ...(!state.compactToolReferences ? {
+      tools: Object.fromEntries([...state.conversation.tools.keys()].map((id) => [id, toolReference(state.conversation, id)])),
+    } : {}),
     ...(state.compactTools ? { synchronized: true, ...(hidden?.size ? { hidden: [...hidden] } : {}) } : {}),
     beforeSeq, throughSeq: state.conversation.cursor,
     hasMore: beforeSeq > 0 && (state.hasMore || state.historyTrimmed),
@@ -1244,9 +1283,11 @@ function detailFrom(state, { transcript = false, changeCounts, sessionActivity, 
   };
 }
 
-function emptySessionState(summary, compactTools = false) {
+function emptySessionState(summary, compactTools = false, compactToolReferences = false, compactThinking = false) {
   return {
     compactTools,
+    compactToolReferences,
+    compactThinking,
     readAttention: EMPTY_ATTENTION,
     summary, messages: [], historyChars: 0, values: {}, trace: [], live: undefined,
     turnSteps: new Map(), completedTurns: new Set(),
@@ -1705,7 +1746,7 @@ const phoneSource = (connection, how) => ({
   how,
 });
 
-export function createNativeBridge({ rpc, pages, navigation, conversationReads, fileTransfers, questionBridge, codexSpeed, sessionActivity, acknowledgeRead, sessionSearch, assistantConversation, assistant, board, duduPages, notifications, foreground, submission, handoffs, onBoardUpdate }) {
+export function createNativeBridge({ rpc, pages, navigation, conversationReads, fileTransfers, questionBridge, codexSpeed, sessionActivity, acknowledgeRead, sessionSearch, assistantConversation, assistant, board, duduPages, notifications, foreground, submission, handoffs, onBoardUpdate, boardJournalFolder }) {
   // What a phone is told of an agent switch (host/providers/handoff/store.mjs): the agents only, named as the plugin names them.
   const handoffOf = typeof handoffs?.requestHandoff === 'function' ? (requestId) => phoneHandoff(handoffs.requestHandoff(requestId)) : undefined;
   const remote = createRemote(rpc);
@@ -1917,6 +1958,7 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
   const boardSync = board?.home && createNativeBoardSync((connection) => boardBridge.dispatch(
     'board.list', BOARD_LIST, { client: connection.client, source: phoneSource(connection, 'row'), boardSync: true },
   ), {
+    folder: boardJournalFolder,
     onUpdate: onBoardUpdate,
     async readMessage(sessionId, seq, signal) {
       const state = emptySessionState({ id: sessionId }, true);
@@ -2007,7 +2049,7 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
       const first = await stream.next();
       if (first.done) throw new NativeBridgeError('UPSTREAM_UNAVAILABLE');
       const snapshot = firstSessionFrame(first.value);
-      const state = emptySessionState(summary, options.compactTools);
+      const state = emptySessionState(summary, options.compactTools, options.compactToolReferences, options.compactThinking);
       installSnapshot(state, snapshot, sessionId);
       invalidateListForState(sessionId, state);
       if (options.replyImage) return await readAttachment({ sessionId, address, state }, options.replyImage);
@@ -2047,6 +2089,8 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
       fail('BAD_REQUEST');
     }
     const synchronized = options.transcript && watchId && understands(connection.client, CONVERSATION_SYNC);
+    options.compactToolReferences = Boolean(synchronized && understands(connection.client, COMPACT_TOOL_REFERENCES));
+    options.compactThinking = Boolean(options.transcript && understands(connection.client, COMPACT_THINKING));
     if (synchronized && [params.since, params.anchor].some((seq) => seq !== undefined
       && (!Number.isSafeInteger(seq) || seq < -1))) fail('BAD_REQUEST');
     const resolved = params.subagent ? await activityBridge.resolveChild(sessionId, params.subagent) : undefined;
@@ -2061,7 +2105,7 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
       maxMessages: synchronized ? 40 : MAX_MESSAGES,
       turnWindow: { minMessages: synchronized ? 20 : 50, minTurns: 2 },
     }, abort.signal));
-    const state = emptySessionState(summary, Boolean(synchronized));
+    const state = emptySessionState(summary, Boolean(synchronized), options.compactToolReferences, options.compactThinking);
     let publishTimer;
     let controlStream;
     let releaseQuestionWatch;
@@ -2101,8 +2145,8 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
         try {
           const event = await eventAt({ sessionId, address, state }, params.anchor);
           if (!isActive()) fail('UPSTREAM_UNAVAILABLE');
-          const anchored = emptySessionState(summary, true);
-          recordTranscriptEvent(anchored, event, messageFromEvent(event, sessionId), sessionId);
+          const anchored = emptySessionState(summary, true, false, options.compactThinking);
+          recordTranscriptEvent(anchored, event, messageFromEvent(event, sessionId, options.compactToolReferences), sessionId);
           state.anchorEntry = anchored.entries[0];
         } catch (error) {
           if (error?.code !== 'NOT_FOUND') throw error;
@@ -2116,7 +2160,9 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
       }, () => schedulePublish());
       initial = readDetail();
       if (synchronized) {
-        sync = createConversationSync(watchId, initial, params.since, readDetail, params.anchor);
+        sync = createConversationSync(watchId, initial, params.since, readDetail, params.anchor, {
+          compactToolReferences: state.compactToolReferences,
+        });
         connection.nativeConversationSync = sync;
         connection.wakeEvents?.();
       }
@@ -2219,6 +2265,29 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
 
   async function workspaceList() { return loadWorkspaces(); }
 
+  async function catalogConfig() {
+    const [modelsResult, permissionsResult, presetsResult] = await Promise.all([
+      remote.call('session/modelCatalog'), remote.call('permissionPresets/catalog'), remote.call('agentPresets/list'),
+    ]);
+    return {
+      models: mapModelCatalog(modelsResult),
+      providers: sessionProviders(modelsResult).map((provider, index) => {
+        const selection = providerDefault(provider, modelsResult);
+        return {
+          id: provider.id, name: provider.name,
+          isDefault: modelsResult?.default?.provider
+            ? providerFamily(modelsResult.default.provider) === provider.id : index === 0,
+          modelIds: provider.groups.flatMap((group) => group.models.map((model) => modelId(group.id, model.id))),
+          defaultModelId: modelId(selection.provider, selection.model),
+        };
+      }),
+      permissions: (permissionsResult?.options ?? []).map((item) => ({
+        id: text(item.value, 300), name: text(item.name, 300),
+      })).filter((item) => item.id && item.name),
+      presets: mapPresets(presetsResult),
+    };
+  }
+
   function watchedSession(connection, sessionId) {
     const watched = connection.nativeAttachmentState;
     if (!watched || connection.closed || watched.sessionId !== sessionId
@@ -2238,6 +2307,31 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
     const event = page?.records?.find((record) => record.type === 'event' && record.event?.seq === seq)?.event;
     if (!event) fail('NOT_FOUND');
     return event;
+  }
+
+  async function toolResultEvent(watched, callId, signal) {
+    const reference = watched.state.conversation.tools.get(callId);
+    if (reference?.resultSeq !== undefined) return eventAt(watched, reference.resultSeq, signal);
+    let beforeSeq = watched.state.conversation.cursor + 1;
+    while (beforeSeq > 1) {
+      const page = await remote.call('session/page', {
+        address: watched.address ?? sessionAddress(watched.sessionId),
+        throughSeq: watched.state.conversation.cursor, beforeSeq, maxMessages: 50,
+      }, ...(signal ? [signal] : []));
+      for (const record of page?.records ?? []) {
+        const event = record?.type === 'event' ? record.event : undefined;
+        if (event?.type !== 'tool/result') continue;
+        const resultId = text(event.data?.message?.toolCallId ?? event.data?.message?.source?.callId, 256);
+        if (resultId === callId) return event;
+      }
+      const records = (page?.records ?? []).filter((record) => record?.type === 'event'
+        && Number.isSafeInteger(record.event?.seq));
+      if (!page?.hasMore || !records.length) break;
+      const earliest = Math.min(...records.map((record) => record.event.seq));
+      if (earliest >= beforeSeq) break;
+      beforeSeq = earliest;
+    }
+    return undefined;
   }
 
   // A picture of the owner's @ line (`group:<commandId>:<index>`, groupForPhone): the event at `seq` of the watched conversation must be that line's command, and the line the plugin
@@ -2459,6 +2553,10 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
         return assistant.tasks(method.slice('tasks.'.length), params);
       }
       switch (method) {
+        case 'config.get': {
+          if (!understands(connection?.client, CONFIG_VERSION) || typeof board?.issues !== 'function') fail('UNSUPPORTED');
+          return readNativeConfig(boardBridge.statusConfig, params, fail);
+        }
         case 'quota.get': {
           if (typeof assistant?.quota !== 'function') fail('UPSTREAM_UNAVAILABLE');
           if (Object.keys(params).some((key) => key !== 'ask') || (params.ask !== undefined && typeof params.ask !== 'boolean')) fail('BAD_REQUEST');
@@ -2598,6 +2696,10 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
           connection.selectedSessionId = params.id;
           return readSessionDetail(params.id, { transcript: params.transcript === true, subagent: params.subagent,
             compactTools: params.transcript === true && understands(connection.client, CONVERSATION_SYNC),
+            compactToolReferences: params.transcript === true
+              && understands(connection.client, CONVERSATION_SYNC)
+              && understands(connection.client, COMPACT_TOOL_REFERENCES),
+            compactThinking: params.transcript === true && understands(connection.client, COMPACT_THINKING),
             speedTiers: understands(connection.client, 'conversation.codex-speed') ? codexSpeed?.tiers : undefined,
             videoLinks: understands(connection.client, 'conversation.video-links') });
         case 'session.page': {
@@ -2611,7 +2713,10 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
             turnWindow: { minMessages: 25, minTurns: 2 },
           });
           stillWatched(connection, watched);
-          const state = emptySessionState(watched.state.summary, watched.state.compactTools);
+          const state = emptySessionState(
+            watched.state.summary, watched.state.compactTools, watched.state.compactToolReferences,
+            watched.state.compactThinking,
+          );
           installSnapshot(state, { ...page, cursor: throughSeq }, params.id);
           return { transcript: transcriptFrom(state, conversationReads?.changeCounts, understands(connection.client, 'conversation.video-links'), understands(connection.client, 'conversation.handoff') ? handoffOf : undefined) };
         }
@@ -2621,12 +2726,39 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
           const resultSeq = params.resultSeq ?? (compact ? watched.state.conversation.tools.get(params.callId)?.resultSeq : undefined);
           const [call, result] = await Promise.all([
             eventAt(watched, params.seq),
-            resultSeq === undefined ? undefined : eventAt(watched, resultSeq),
+            resultSeq === undefined
+              ? compact ? toolResultEvent(watched, params.callId) : undefined
+              : eventAt(watched, resultSeq),
           ]);
           stillWatched(connection, watched);
           return toolPayload(call, result, params, {
             compact, command: call.data?.name === 'shell' || toolActivity(call.data?.name) === 'commands',
           });
+        }
+        case 'session.thinking': {
+          const watched = watchedSession(connection, params.id);
+          if (!watched.state.compactThinking || !understands(connection.client, COMPACT_THINKING)) fail('UNSUPPORTED');
+          const hasSeq = params.seq !== undefined;
+          const hasLiveId = params.liveId !== undefined;
+          if (hasSeq === hasLiveId || params.offset !== undefined
+            && (!Number.isSafeInteger(params.offset) || params.offset < 0)) fail('BAD_REQUEST');
+          let reasoning;
+          let isLive = false;
+          if (hasSeq) {
+            const event = await eventAt(watched, params.seq);
+            if (event.type !== 'assistant/message') fail('NOT_FOUND');
+            reasoning = messageFromEvent(event, params.id)?.reasoning;
+          } else {
+            const live = liveStep(watched.state);
+            if (typeof params.liveId !== 'string' || live?.id !== `live:${params.liveId}`) fail('NOT_FOUND');
+            reasoning = live.reasoning;
+            isLive = watched.state.live?.status !== 'complete';
+          }
+          if (typeof reasoning !== 'string' || !reasoning) fail('NOT_FOUND');
+          stillWatched(connection, watched);
+          const page = textPage(reasoning, params.offset ?? 0, 8_000);
+          if (isLive && page.nextOffset === undefined) page.nextOffset = page.offset + page.text.length;
+          return page;
         }
         case 'session.changes':
         case 'session.diff': {
@@ -2864,35 +2996,15 @@ export function createNativeBridge({ rpc, pages, navigation, conversationReads, 
           };
         }
         case 'navigation.get': {
-          const list = navigation?.get() ?? {
-            schemaVersion: 1, available: false, updatedAt: 0, sidebar: [], views: [], settings: [],
-          };
+          const compact = understands(connection?.client, CONFIG_VERSION);
+          const list = navigation?.get({ includeDudu: !compact }) ?? (compact
+            ? { available: false, sidebar: [], views: [], settings: [] }
+            : { schemaVersion: 1, available: false, updatedAt: 0, sidebar: [], views: [], settings: [] });
           // A phone that declared `navigation.version` keeps the list with the version it came with and sends it back as `known`; any other phone is answered as before (docs/compat-deprecations.md).
           return understands(connection?.client, 'navigation.version') ? versionedNavigation(list, params.known) : list;
         }
         case 'catalog.get': {
-          const [modelsResult, permissionsResult, presetsResult] = await Promise.all([
-            remote.call('session/modelCatalog'),
-            remote.call('permissionPresets/catalog'),
-            remote.call('agentPresets/list'),
-          ]);
-          const answer = {
-            models: mapModelCatalog(modelsResult),
-            providers: sessionProviders(modelsResult).map((provider, index) => {
-              const selection = providerDefault(provider, modelsResult);
-              return {
-                id: provider.id, name: provider.name,
-                isDefault: modelsResult?.default?.provider
-                  ? providerFamily(modelsResult.default.provider) === provider.id : index === 0,
-                modelIds: provider.groups.flatMap((group) => group.models.map((model) => modelId(group.id, model.id))),
-                defaultModelId: modelId(selection.provider, selection.model),
-              };
-            }),
-            permissions: (permissionsResult?.options ?? []).map((item) => ({
-              id: text(item.value, 300), name: text(item.name, 300),
-            })).filter((item) => item.id && item.name),
-            presets: mapPresets(presetsResult),
-          };
+          const answer = await catalogConfig();
           // A phone that declared `catalog.version` holds the catalog it was sent and asks again each time a conversation opens: while nothing changed it is answered "unchanged" (2026-12-11).
           return understands(connection?.client, 'catalog.version') ? versionedAnswer(answer, params.known) : answer;
         }

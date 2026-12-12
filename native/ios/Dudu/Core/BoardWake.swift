@@ -45,12 +45,12 @@ enum BoardWake {
         do {
             // The same question the board asks when it refreshes, and nothing else: a read of the list, never a read receipt.
             guard let reading = try await BoardWakeFetch.read(computerID: computerID, repository: repository, client: client, cached: { id in
-                guard let snapshot = try? await storage.load(for: id), let rows = snapshot.conversationsByTab[BoardTab.all.rawValue],
-                      let cursor = snapshot.syncCursor else { return nil }
-                let board = WakeBoard(conversations: rows, pins: snapshot.pins, unreadCount: snapshot.unreadCount,
-                                      statuses: snapshot.filterStatuses, syncCursor: cursor)
-                guard let data = try? JSONEncoder().encode(board) else { return nil }
-                return try? JSONDecoder().decode(JSONValue.self, from: data)
+                let snapshot = try? await storage.load(for: id)
+                let notice = await BoardWakeRecord.syncBase(computerID: id)
+                if let notice, notice.isNewer(than: snapshot?.syncCursor, at: snapshot?.savedAt ?? .distantPast) {
+                    return notice.answer
+                }
+                return (try? snapshot?.wakeRecord())?.answer
             }) else {
                 DuduLog.record("board.wake.skip", state: "unknown_computer")
                 return .noData
@@ -59,15 +59,21 @@ enum BoardWake {
             guard answer.outcome == "success", let rows = answer.conversations else { throw DuduFailure.protocolError }
             let prepared = await BoardPreviewPreparation().prepare(rows)
             // Kept under the phone's own id of the computer, which is what the board looks for when the App comes to the front (the push's id is the computer's own).
+            let savedAt = now()
             let snapshot = BoardSnapshot(
-                computerID: reading.key, conversationsByTab: [BoardTab.all.rawValue: prepared], pins: answer.pins ?? [],
-                unreadCount: BoardConversation.unreadSessionCount(in: prepared), filterStatuses: answer.statuses ?? [], savedAt: now(),
+                computerID: reading.key, conversationsByTab: [BoardTab.all.rawValue: answer.syncCursor == nil ? prepared : rows], pins: answer.pins ?? [],
+                unreadCount: BoardConversation.unreadSessionCount(in: prepared), filterStatuses: answer.statuses ?? [], savedAt: savedAt,
                 boardVersion: answer.version, syncCursor: answer.syncCursor
             )
             try snapshot.validate(for: reading.key)
             let before = try? await storage.load(for: reading.key)
-            let changed = before != snapshot
-            if changed { try await storage.save(snapshot) }
+            let changed = before != snapshot && BoardWakeRecord.isNewer(cursor: snapshot.syncCursor, at: savedAt,
+                                                                         than: before?.syncCursor, at: before?.savedAt ?? .distantPast)
+            if changed {
+                try Task.checkCancellation()
+                try await storage.save(snapshot)
+                await snapshot.shareWithNotificationExtension()
+            }
             DuduLog.record(
                 "board.wake.done", elapsedMs: Date().timeIntervalSince(started) * 1_000,
                 counts: ["rowCount": prepared.count], state: changed ? "written" : "same"
@@ -77,16 +83,6 @@ enum BoardWake {
             DuduLog.networkFailure("board.wake.fail", error: error, elapsedMs: Date().timeIntervalSince(started) * 1_000)
             return .failed
         }
-    }
-
-    private struct WakeBoard: Encodable {
-        var outcome = "success"
-        var tab = "all"
-        let conversations: [BoardConversation]
-        let pins: [String]
-        let unreadCount: Int
-        let statuses: [IssueWorkflowStatus]?
-        let syncCursor: String
     }
 
     /// Hands the result back once, to whichever of the work and the clock finishes first.

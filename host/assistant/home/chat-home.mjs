@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { issueSessionId as sessionOf, listAllIssues, listIssueSnapshot } from './issue-list.mjs';
+import { statusChoices } from '../issues/workflow.mjs';
 
 // 未读 is about reading, not workflow (owner, 2026-11-21): it keeps every unread conversation, whatever its status; the list filters on `entry.unread` below.
 const inTab = (issue, tab) => tab === 'all' || tab === 'unread' || (tab === 'backlog'
@@ -102,8 +103,7 @@ export function createChatHome({ file, issues, assistant, activity, warm, markUn
       return { outcome: 'success', tab, conversations, unreadCount: unread,
         pins: [...pinned.keys()].filter((key) => visible.has(key)),
         ...(shelf ? { pinnedConversations: [...pinned.keys()].map((key) => shelf.get(key)).filter(Boolean) } : {}),
-        ...(includeStatuses && Array.isArray(statuses) ? { statuses: statuses.filter((status) => !status.archived)
-          .map(({ id, type, name, color, iconProgress, isDefault }) => ({ id, type, name, color, iconProgress, isDefault })) } : {}) };
+        ...(includeStatuses && Array.isArray(statuses) ? { statuses: statusChoices(statuses) } : {}) };
     },
     async pin(params, fail) {
       if (typeof params.pinned !== 'boolean') return fail('BAD_REQUEST');

@@ -7,6 +7,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TranscriptTest {
+    @Test fun compactLiveToolChangesMergeByCallId() {
+        fun call(id: String, status: String) = json(
+            "id" to id, "name" to "bash", "activity" to "commands", "status" to status,
+        )
+        fun transcript(live: JSONObject, incremental: Boolean = false) = json(
+            "entries" to JSONArray(), "turns" to JSONArray(), "tools" to json(),
+            "beforeSeq" to 0, "throughSeq" to 0, "synchronized" to true,
+            "incremental" to incremental, "live" to live,
+        )
+
+        val first = call("first", "running")
+        val next = call("next", "running")
+        val held = transcript(json("id" to "live", "text" to "Checking", "calls" to JSONArray(listOf(first))))
+        val appended = transcript(json("id" to "live", "callsDelta" to json(
+            "upsert" to JSONArray(listOf(next)), "removed" to JSONArray(),
+        )), incremental = true)
+        val merged = mergeTranscript(held, appended)
+        assertEquals(listOf("first", "next"), merged.getJSONObject("live").rows("calls").map { it.getString("id") })
+        assertFalse(merged.getJSONObject("live").has("callsDelta"))
+
+        val updated = transcript(json("id" to "live", "callsDelta" to json(
+            "upsert" to JSONArray(listOf(call("first", "done"))), "removed" to JSONArray(listOf("next")),
+        )), incremental = true)
+        val final = mergeTranscript(merged, updated).getJSONObject("live").rows("calls")
+        assertEquals(listOf("first"), final.map { it.getString("id") })
+        assertEquals("done", final.single().getString("status"))
+    }
+
     @Test fun watchedChangesMergeWithLateOlderPagesAndReplaceDisjointWindows() {
         fun entry(id: String, seq: Int) = json("id" to id, "seq" to seq, "type" to "user", "text" to id)
         val held = json("entries" to JSONArray(listOf(entry("first", 8))),

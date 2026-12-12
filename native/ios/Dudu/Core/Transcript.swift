@@ -43,6 +43,9 @@ struct TranscriptEntry: Codable, Identifiable, Equatable, Sendable {
     var time: Double?
     var text: String?
     var reasoning: String?
+    var reasoningMore: Bool? = nil
+    var reasoningSeq: Double? = nil
+    var reasoningLiveId: String? = nil
     var turn: Int?
     var step: Int?
     var calls: [TranscriptCall]?
@@ -85,11 +88,19 @@ struct TranscriptLive: Codable, Equatable, Sendable {
     var id: String
     var text: String?
     var reasoning: String?
+    var reasoningMore: Bool? = nil
+    var reasoningLiveId: String? = nil
     var calls: [TranscriptCall]?
     /// The host says the text is written to its end, though it has not recorded the message yet (it does so late while agents run in the background). Absent from an older host.
     var complete: Bool?
     var textAppend: String? = nil
     var reasoningAppend: String? = nil
+    var callsDelta: TranscriptCallDelta? = nil
+}
+
+struct TranscriptCallDelta: Codable, Equatable, Sendable {
+    var upsert: [TranscriptCall]
+    var removed: [String]
 }
 
 struct Transcript: Codable, Equatable, Sendable {
@@ -334,6 +345,9 @@ struct ProcessGroup: Identifiable, Equatable, Sendable {
 struct ProcessThought: Identifiable, Equatable, Sendable {
     var id: String
     var text: String
+    var seq: Double? = nil
+    var liveId: String? = nil
+    var hasMore = false
 
     /// The collapsed row shows the first non-empty line without markdown emphasis markers.
     var summary: String {
@@ -717,9 +731,11 @@ enum TranscriptBuilder {
             thoughts = []
             order = []
         }
-        func absorb(id: String, reasoning: String?, text: String?, stepCalls: [TranscriptCall]?) {
+        func absorb(id: String, reasoning: String?, text: String?, stepCalls: [TranscriptCall]?,
+                    seq: Double? = nil, reasoningLiveId: String? = nil, reasoningMore: Bool? = nil) {
             if let reasoning, !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                thoughts.append(ProcessThought(id: id, text: reasoning))
+                thoughts.append(ProcessThought(id: id, text: reasoning, seq: seq, liveId: reasoningLiveId,
+                                               hasMore: reasoningMore == true))
                 order.append(.thought(id))
             }
             if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -733,10 +749,12 @@ enum TranscriptBuilder {
         }
 
         for step in steps {
-            absorb(id: step.id, reasoning: step.reasoning, text: step.text, stepCalls: step.calls)
+            absorb(id: step.id, reasoning: step.reasoning, text: step.text, stepCalls: step.calls,
+                   seq: step.reasoningSeq ?? step.seq, reasoningMore: step.reasoningMore)
         }
         if let live {
-            absorb(id: live.id, reasoning: live.reasoning, text: live.text, stepCalls: live.calls)
+            absorb(id: live.id, reasoning: live.reasoning, text: live.text, stepCalls: live.calls,
+                   reasoningLiveId: live.reasoningLiveId, reasoningMore: live.reasoningMore)
         }
         flush(running: isRunningTurn)
         return segments

@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { HARNESS_IDS } from './providers/catalog.mjs';
 import { createWithAttachments } from './assistant/issues/create-with-attachments.mjs';
 import { validIssueSelection } from './assistant/issues/models.mjs';
+import { statusChoices } from './assistant/issues/workflow.mjs';
 import { understands } from './native-client.mjs';
+import { CONFIG_VERSION } from './native-config.mjs';
 import { versionedList, createListHistory } from './native-list-delta.mjs';
 import { BOARD_MESSAGES, BOARD_SYNC } from './native-board-sync.mjs';
 import { CONVERSATION_SYNC } from './native-conversation-sync.mjs';
@@ -137,6 +139,12 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
   const shortText = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
   const inboxHistories = { todo: createListHistory(), done: createListHistory() };
 
+  async function statusConfig() {
+    const result = await askIssues('statuses', {});
+    if (!succeeded(result) || !Array.isArray(result.statuses)) return unavailable();
+    return statusChoices(result.statuses);
+  }
+
   async function options(_params, context) {
     const [statuses, labels, folders] = await Promise.all([
       askIssues('statuses', {}), askIssues('labels', {}), projects ? projects.list() : unavailable(),
@@ -145,7 +153,7 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
     if (bad) return problem(bad);
     return {
       outcome: 'success',
-      statuses: (statuses.statuses ?? []).filter((status) => !status.archived).map(({ id, type, name, color, iconProgress, isDefault }) => ({ id, type, name, color, iconProgress, isDefault })),
+      statuses: statusChoices(statuses.statuses ?? []),
       labels: (labels.labels ?? []).map(({ id, name, color }) => ({ id, name, color })),
       projects: (folders.projects ?? []).map(({ name, path }) => ({ name, path })),
       ...(pictures?.available() ? { attachments: true } : {}),
@@ -199,7 +207,7 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
       const ownMessages = understands(context?.client, OWN_MESSAGES);
       const messagePositions = understands(context?.client, CONVERSATION_SYNC);
       if (params.filterData === true) return home.list(tab, filterRow, undefined, {
-        includeStatuses: true, ownMessages, messagePositions, messageRecords: context?.boardSync === true
+        includeStatuses: !issues || !understands(context?.client, CONFIG_VERSION), ownMessages, messagePositions, messageRecords: context?.boardSync === true
           && understands(context.client, BOARD_MESSAGES),
       });
       return home.list(tab, row, undefined, { ownMessages, messagePositions });
@@ -489,6 +497,7 @@ export function createNativeBoard({ issues, inbox, projects, getNeedsYouColor, h
     'search.query': searchQuery,
   };
   return {
+    statusConfig,
     async dispatch(method, params, context) {
       if (!Object.hasOwn(METHODS, method)) fail('UNSUPPORTED');
       if (!isRecord(params)) fail('BAD_REQUEST');

@@ -4,6 +4,7 @@ import CryptoKit
 protocol DuduTransport: Sendable {
     func supportsListUpdates() async -> Bool
     func supportsBoardSync() async -> Bool
+    func supportsNativeConfig() async -> Bool
     func supportsConversationSync() async -> Bool
     func confirmBoardCursor(_ cursor: String, generation: Int) async
     func confirmConversationCursor(_ cursor: String?, generation: Int) async
@@ -30,6 +31,7 @@ protocol DuduTransport: Sendable {
 extension DuduTransport {
     func supportsListUpdates() async -> Bool { false }
     func supportsBoardSync() async -> Bool { false }
+    func supportsNativeConfig() async -> Bool { false }
     func supportsConversationSync() async -> Bool { false }
     func confirmBoardCursor(_ cursor: String, generation: Int) async {}
     func confirmConversationCursor(_ cursor: String?, generation: Int) async {}
@@ -181,6 +183,7 @@ actor DuduHTTPClient: DuduTransport {
         let generation: Int
         let listUpdates: Bool
         let boardSync: Bool
+        let nativeConfig: Bool
         let conversationSync: Bool
         let onEvent: @Sendable (JSONValue) async -> Void
         let onDisconnect: @Sendable () async -> Void
@@ -226,7 +229,7 @@ actor DuduHTTPClient: DuduTransport {
     /// `sessions.version`: the same for the list of sessions (`session.list`), which answers an object with the list in it when the computer knows it.
     /// `lists.push`: change notifications can carry the board, active sessions and inbox rows that changed.
     /// `board.sync`: resume the board from its own saved cursor, separate from the connection's event cursor.
-    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images", "navigation.version", "board.version", "sessions.version", "sessions.archived", "inbox.version", "board.delta", "sessions.delta", "catalog.version", "lists.push", "board.sync", "board.messages", "conversation.sync"]
+    static let capabilities = ["settings.rich", "board.push", "board.latest", "board.wake", "notifications.service", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images", "navigation.version", "board.version", "sessions.version", "sessions.archived", "inbox.version", "board.delta", "sessions.delta", "catalog.version", "lists.push", "board.sync", "board.messages", "board.fields", "conversation.sync", "conversation.tools.compact", "conversation.thinking.lazy", "config.v1"]
     private static var declaration: Data {
         let info = Bundle.main.infoDictionary ?? [:]
         let app = [
@@ -286,6 +289,7 @@ actor DuduHTTPClient: DuduTransport {
             generation: generation,
             listUpdates: ready.capabilities.contains("lists.push"),
             boardSync: ready.capabilities.contains("board.sync"),
+            nativeConfig: ready.capabilities.contains("config.v1"),
             conversationSync: ready.capabilities.contains("conversation.sync"),
             onEvent: onEvent,
             onDisconnect: onDisconnect
@@ -306,6 +310,7 @@ actor DuduHTTPClient: DuduTransport {
     func resolvedEndpoint() async -> ConnectionEndpoint? { active?.endpoint }
     func supportsListUpdates() async -> Bool { active?.listUpdates == true }
     func supportsBoardSync() async -> Bool { active?.boardSync == true }
+    func supportsNativeConfig() async -> Bool { active?.nativeConfig == true }
     func supportsConversationSync() async -> Bool { active?.conversationSync == true }
 
     func confirmBoardCursor(_ cursor: String, generation: Int) async {

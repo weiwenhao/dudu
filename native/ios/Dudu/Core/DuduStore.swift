@@ -24,6 +24,8 @@ final class DuduStore: ObservableObject {
                 // What one computer's connection said (`isTextOnly`) is not another's, and a computer that is forgotten leaves nothing behind.
                 isTextOnly = false
                 relayImages = false
+                configStatuses = nil
+                configCache.invalidate()
             }
         }
     }
@@ -265,6 +267,9 @@ final class DuduStore: ObservableObject {
     private var boardPushGeneration = -1
     @Published private(set) var supportsListUpdates = false
     private(set) var supportsBoardSync = false
+    private(set) var supportsNativeConfig = false
+    @Published private(set) var configStatuses: [IssueWorkflowStatus]?
+    private let configCache = NativeConfigCache()
     private var supportsConversationSync = false
     private var conversationIsOpen = true
     var boardPushSeen: Bool { supportsBoardSync || supportsListUpdates || boardPushGeneration == generation }
@@ -351,6 +356,8 @@ final class DuduStore: ObservableObject {
             apply(library)
             guard status != .connected else {
                 isRestoring = false
+                configCache.invalidate()
+                Task { await refreshStatuses() }
                 return
             }
             guard let computer = activeComputer
@@ -447,10 +454,12 @@ final class DuduStore: ObservableObject {
             relayImages = resolved.relayImages
             let listUpdates = await client.supportsListUpdates()
             let boardSync = await client.supportsBoardSync()
+            let nativeConfig = await client.supportsNativeConfig()
             let conversationSync = await client.supportsConversationSync()
             guard currentGeneration == generation else { throw DuduFailure.switchedComputer }
             supportsListUpdates = listUpdates
             supportsBoardSync = boardSync
+            useNativeConfig(nativeConfig)
             supportsConversationSync = conversationSync
             status = .connected
             connectionFailure = nil
@@ -555,8 +564,15 @@ final class DuduStore: ObservableObject {
             await removeConversationCache(for: computer.id)
             do { try await FileBoardStorage.shared.remove(for: computer.id) }
             catch { DuduLog.networkFailure("board.cache.remove.fail", error: error) }
+            do {
+                let vault = KeychainVault()
+                try await vault.remove(BoardWakeRecord.key(for: computer.id, app: true))
+                try await vault.remove(BoardWakeRecord.key(for: computer.id))
+            } catch { DuduLog.networkFailure("board.wake.remove.fail", error: error) }
             BoardFilterStore().remove(for: computer.id)
             BoardDisplayStore().remove(for: computer.id)
+            do { try await configCache.remove(computer: computer.id) }
+            catch { DuduLog.networkFailure("config.cache.remove.fail", error: error) }
             await conversationImages.remove(for: computer.id)
             do { try await VideoPreviewStorage.shared.remove(for: computer.id) }
             catch { DuduLog.networkFailure("conversation.video.remove.fail", error: error) }
@@ -2149,6 +2165,36 @@ final class DuduStore: ObservableObject {
         return value
     }
 
+    private func useNativeConfig(_ supported: Bool) {
+        supportsNativeConfig = supported
+        if !supported { configStatuses = nil }
+    }
+
+    func restoreStatuses() async {
+        guard let computer = activeComputer?.id, configStatuses == nil,
+              status != .connected || supportsNativeConfig,
+              let statuses = await configCache.cached(computer: computer),
+              computer == activeComputer?.id, configStatuses == nil,
+              status != .connected || supportsNativeConfig else { return }
+        configStatuses = statuses
+    }
+
+    private func refreshStatuses() async {
+        guard supportsNativeConfig, let computer = activeComputer?.id else { return }
+        let connection = generation
+        do {
+            let statuses = try await ReadRecovery.read(while: { connection == generation && status == .connected && isForeground }) {
+                try await configCache.read(computer: computer) { known in
+                    guard connection == self.generation, computer == self.activeComputer?.id else { throw DuduFailure.switchedComputer }
+                    return try await self.request("config.get", known.map { ["v": .string($0)] } ?? [:])
+                }
+            }
+            if connection == generation, !Task.isCancelled, configStatuses != statuses { configStatuses = statuses }
+        } catch is CancellationError { } catch {
+            if connection == generation, !Task.isCancelled { DuduLog.networkFailure("config.statuses.fail", error: error) }
+        }
+    }
+
     func confirmBoardCursor(_ cursor: String, connection: Int) async {
         guard connection == generation, supportsBoardSync else { return }
         await client.confirmBoardCursor(cursor, generation: connection)
@@ -2242,10 +2288,12 @@ final class DuduStore: ObservableObject {
         relayImages = resolved.relayImages
         let listUpdates = await client.supportsListUpdates()
         let boardSync = await client.supportsBoardSync()
+        let nativeConfig = await client.supportsNativeConfig()
         let conversationSync = await client.supportsConversationSync()
         guard currentGeneration == generation else { throw DuduFailure.switchedComputer }
         supportsListUpdates = listUpdates
         supportsBoardSync = boardSync
+        useNativeConfig(nativeConfig)
         supportsConversationSync = conversationSync
         status = .connected
         connectionFailure = nil
@@ -2295,6 +2343,7 @@ final class DuduStore: ObservableObject {
 
     private func loadInitialData(generation currentGeneration: Int) async {
         guard currentGeneration == generation else { return }
+        Task { await refreshStatuses() }
         if supportsBoardSync {
             async let navigation: Void = refreshNavigation()
             if !isChoosingWorkspace, conversationIsOpen || !supportsConversationSync, let selectedSession {
@@ -2528,6 +2577,11 @@ final class DuduStore: ObservableObject {
         guard eventGeneration == generation, event["type"]?.stringValue == "event" else { return }
         let topic = event["topic"]?.stringValue
         let updates = event["params"]?["updates"]
+        if topic == "config.changed", supportsNativeConfig {
+            configCache.invalidate()
+            Task { await refreshStatuses() }
+            return
+        }
         if topic == "board.sync", supportsBoardSync {
             boardChanges.send(event["params"])
             return
@@ -3066,8 +3120,10 @@ final class DuduStore: ObservableObject {
 
     private func nextGeneration() -> Int {
         generation &+= 1
+        configCache.invalidate()
         supportsListUpdates = false
         supportsBoardSync = false
+        supportsNativeConfig = false
         supportsConversationSync = false
         conversationCursor = nil
         archivedLoadTask?.cancel()

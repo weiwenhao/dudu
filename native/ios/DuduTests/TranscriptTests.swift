@@ -114,6 +114,28 @@ final class TranscriptBuilderTests: XCTestCase {
         XCTAssertEqual(merged.merging(reset).beforeSeq, 25)
     }
 
+    func testCompactLiveToolCallChangesMergeById() {
+        let first = call("first", "bash", "Run tests", status: "running")
+        let next = call("next", "read", "Read output", activity: "read", status: "running")
+        let held = Transcript(entries: [], turns: [], live: .init(
+            id: "live", text: "Checking", reasoning: nil, calls: [first], complete: nil
+        ))
+        let appended = Transcript(entries: [], turns: [], live: .init(
+            id: "live", text: nil, reasoning: nil, calls: nil, complete: nil,
+            callsDelta: .init(upsert: [next], removed: [])
+        ), incremental: true)
+        XCTAssertEqual(held.merging(appended).live?.calls?.map(\.id), ["first", "next"])
+
+        let completed = call("first", "bash", "Run tests", status: "done")
+        let changed = Transcript(entries: [], turns: [], live: .init(
+            id: "live", text: nil, reasoning: nil, calls: nil, complete: nil,
+            callsDelta: .init(upsert: [completed], removed: ["next"])
+        ), incremental: true)
+        let merged = held.merging(appended).merging(changed)
+        XCTAssertEqual(merged.live?.calls?.map(\.id), ["first"])
+        XCTAssertEqual(merged.live?.calls?.first?.status, "done")
+    }
+
     private func call(_ id: String, _ name: String, _ detail: String, activity: String = "commands", status: String = "done")
         -> TranscriptCall {
         TranscriptCall(id: id, name: name, activity: activity, detail: detail, status: status)

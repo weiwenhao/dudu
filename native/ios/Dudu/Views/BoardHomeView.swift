@@ -87,7 +87,7 @@ struct BoardView: View {
         }
         .background(.white)
         .accessibilityIdentifier("board.page")
-        .sheet(isPresented: $showingFilters) { BoardFilterSheet(board: board) }
+        .sheet(isPresented: $showingFilters) { BoardFilterSheet(board: board, store: store) }
         .boardConversationActions($actions, board: board, store: store, isActive: isActive)
         .sheet(item: $subIssues, onDismiss: openSelectedSubIssue) { issue in
             BoardSubIssuesSheet(issue: issue, board: board, store: store) { child in

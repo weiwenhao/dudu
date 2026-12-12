@@ -325,21 +325,23 @@ export async function createNavigationStore({ folder, now = Date.now } = {}) {
   };
 
   return {
-    /** What the phone receives: what DSH reported, with what 嘟嘟 adds in front. */
-    get() {
+    /** Legacy clients also receive the entries supplied by the app itself in newer builds. */
+    get({ includeDudu = true } = {}) {
       const owned = (entry) => ({ ...entry, title: nativeText(entry.title) });
       const registered = (entry) => {
         const { titles, ...item } = entry;
-        return { ...item, title: titles?.[nativeLocale() === 'en' ? 'en' : 'zh'] ?? item.title };
+        const title = titles?.[nativeLocale() === 'en' ? 'en' : 'zh'] ?? item.title;
+        if (includeDudu) return { ...item, title };
+        const { order: _order, source: _source, ...display } = item;
+        return { ...display, title };
       };
       return {
-        schemaVersion: NAVIGATION_SCHEMA_VERSION,
+        ...(includeDudu ? { schemaVersion: NAVIGATION_SCHEMA_VERSION } : {}),
         available: updatedAt > 0,
-        updatedAt,
-        ...current,
-        sidebar: [...DUDU_SIDEBAR.map(owned), ...current.sidebar.map(registered)],
+        ...(includeDudu ? { updatedAt } : {}),
+        sidebar: [...(includeDudu ? DUDU_SIDEBAR.map(owned) : []), ...current.sidebar.map(registered)],
         views: current.views.map(registered),
-        settings: [...DUDU_SETTINGS.map(owned), ...current.settings.map(registered)],
+        settings: [...(includeDudu ? DUDU_SETTINGS.map(owned) : []), ...current.settings.map(registered)],
       };
     },
     /** A snapshot read from DSH's registries; returns whether anything changed. */

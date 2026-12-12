@@ -58,9 +58,10 @@ object AppDeclaration {
      * `board.version`: the same for the board (`board.list`): the version of the board it holds goes back as `known`, and a board that did not change is answered `unchanged`.
      * `sessions.archived`, `sessions.delta`, `board.delta`, `inbox.version`, `lists.push`: fetch archived sessions when requested and apply the computer's list changes to the cached version.
      * `board.sync`: use the board's change cursor with a computer that advertises it in ready.
+     * `conversation.thinking.lazy`: load the full thinking text when its row is expanded.
      */
     val capabilities = listOf("settings.rich", "board.push", "board.latest", "notifications.events", "search.filters", "inbox.forward-note", "issues.models", "conversation.video-links", "conversation.video-stream", "conversation.handoff", "conversation.codex-speed", "relay", "relay.images", "navigation.version", "board.version", "sessions.version",
-        "sessions.archived", "sessions.delta", "board.delta", "inbox.version", "lists.push", "board.sync", "board.messages", "conversation.sync", "catalog.version")
+        "sessions.archived", "sessions.delta", "board.delta", "inbox.version", "lists.push", "board.sync", "board.messages", "board.fields", "conversation.sync", "conversation.tools.compact", "conversation.thinking.lazy", "catalog.version", "config.v1")
     @Volatile var version = ""
     @Volatile var build = ""
     fun json(): JSONObject = JSONObject().put("app", JSONObject().put("platform", "android").put("version", version).put("build", build))
@@ -81,6 +82,8 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
     @Volatile var supportsListUpdates = false
         private set
     @Volatile var supportsBoardSync = false
+        private set
+    @Volatile var supportsNativeConfig = false
         private set
     @Volatile private var offeredBoardCursor: String? = null
 
@@ -217,6 +220,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
         val capabilities = ready.optJSONArray("capabilities")?.strings().orEmpty()
         supportsListUpdates = "lists.push" in capabilities
         supportsBoardSync = "board.sync" in capabilities
+        supportsNativeConfig = "config.v1" in capabilities
         offeredBoardCursor = null
         return computer
     }
@@ -339,8 +343,8 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
     private val replayableWrites = setOf("session.send")
 
     private val repeatableReads = setOf(
-        "board.list", "catalog.get", "navigation.get", "plugins.list", "quota.get",
-        "workspace.list", "session.list", "session.summary", "session.search", "session.page", "session.tool",
+        "board.list", "catalog.get", "config.get", "navigation.get", "plugins.list", "quota.get",
+        "workspace.list", "session.list", "session.summary", "session.search", "session.page", "session.tool", "session.thinking",
         "session.team", "session.jobs", "session.job.output", "session.changes", "session.diff",
         "files.list", "files.read", "issue.get", "issue.options", "issue.models", "issue.parents", "issue.pick",
         "inbox.list", "inbox.get", "tasks.list", "tasks.get", "tasks.options", "tasks.history",
@@ -403,6 +407,7 @@ class DuduApi(endpoint: Endpoint, private val expectedComputer: String? = endpoi
         facts = ConnectionFacts()
         supportsListUpdates = false
         supportsBoardSync = false
+        supportsNativeConfig = false
         offeredBoardCursor = null
         postAt("/api/v1/disconnect", JSONObject(), timeoutSeconds = 2, allowRetired = true)
     }

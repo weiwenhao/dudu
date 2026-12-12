@@ -17,7 +17,7 @@ import { createCachedContentIndex } from './cached-content-index.mjs';
 import { indexClaudeConversations } from './search-worker.mjs';
 import { keepImages } from './images.mjs';
 import { buildSessionEvents } from './session-events.mjs';
-import { busy, createNativeSync } from './sync.mjs';
+import { busy, createNativeSync, readIndexedSyncTail } from './sync.mjs';
 import { createImportRepair } from './repair.mjs';
 import { nativeIdentity } from './session-info.mjs';
 import { canReadSessionHistory, readSessionHistory } from '../../dsh-session-history.mjs';
@@ -39,7 +39,7 @@ const HISTORY_KEPT_CHARS = 6 * 1024 * 1024;
 // (reading it, and the DSH session it was loaded into, takes seconds and hundreds of megabytes each time). A compressed rollout counts for what it holds.
 const HUGE_BYTES = 128 * 1024 * 1024;
 const HUGE_SYNC_EVERY = 10 * 60_000;
-// A large transcript that cannot be synchronized from its end (see readClaudeSince) is not tried again for this long (an hour: each try reads the whole DSH session, about 1.2 GB of heap for 350 MB).
+// Allow a refused large transcript to settle before trying the same snapshot again.
 const HUGE_REFUSE_FOR = 60 * 60_000;
 const COMPRESSED_RATIO = 6;
 // A session that is not in the list is looked for in a fresh listing at most this often (a listing starts a Codex program and reads every transcript that changed).
@@ -596,12 +596,17 @@ export function createNativeSessions({ sources, persistence, workspaces, attachm
     const services = { controller: controller(), query: query() };
     const megabytes = (bytes) => Math.round(bytes / 1048576);
     const label = `session ${existing}, transcript ${megabytes(summary.size ?? 0)} MB`;
-    if (!canReadSessionHistory(services)) return { reason: 'unsupported', message: `Claude sync skipped (${label}): DSH cannot read the session's history here. The transcript is not read whole.` };
     const prefix = `dudu-native:${source.route}:${summary.id}:`;
-    const dsh = await readSessionHistory(services, existing);
-    let uuid;
-    for (const event of dsh.events) {
-      if (event.type === 'user/message' && typeof event.data?.id === 'string' && event.data.id.startsWith(prefix)) uuid = event.data.id.slice(prefix.length);
+    const window = agents()?.get(existing) ? undefined : await readIndexedSyncTail(persistence(), existing, prefix);
+    if (window?.reason) {
+      return { reason: window.reason, message: `Claude sync deferred (${label}): ${window.reason}.` };
+    }
+    let uuid = window?.anchor.uuid;
+    if (!window) {
+      if (!canReadSessionHistory(services)) return { reason: 'unsupported', message: `Claude sync skipped (${label}): DSH cannot read the session's history here. The transcript is not read whole.` };
+      const dsh = await readSessionHistory(services, existing);
+      const last = dsh.events.findLast((event) => event.type === 'user/message' && typeof event.data?.id === 'string' && event.data.id.startsWith(prefix));
+      uuid = last?.data.id.slice(prefix.length);
     }
     if (!uuid) return { reason: 'no-imported-message', message: `Claude sync skipped (${label}): no message of this conversation is recorded in the DSH session. The transcript is not read whole.` };
     const began = now();
@@ -615,7 +620,10 @@ export function createNativeSessions({ sources, persistence, workspaces, attachm
     }
     try {
       const history = await readClaudeHistory({ file: summary.file, id: summary.id, from: anchor.offset });
-      return { history, found: anchor, length, searched: megabytes(anchor.scanned), elapsed: now() - began };
+      if (window && !history.turns.some((turn) => turn.id === uuid || turn.steps.some((step) => step.input?.id === uuid))) {
+        return { reason: 'rewind-outside', message: `Claude sync skipped (${label}): the source branch no longer contains the last imported message.` };
+      }
+      return { history, window, found: anchor, length, searched: megabytes(anchor.scanned), elapsed: now() - began };
     } catch (error) {
       if (error?.code !== 'CLAUDE_REWIND_OUTSIDE') throw error;
       return { reason: 'rewind-outside', message: `Claude sync skipped (${label}): the conversation rewinds to a message before the part that was read. Not synchronized, the transcript is not read whole.` };
@@ -683,18 +691,18 @@ export function createNativeSessions({ sources, persistence, workspaces, attachm
     const since = existing && source.id === 'claude' && (summary.size ?? 0) >= hugeBytes ? await readClaudeSince({ existing, source, summary }) : undefined;
     if (since && !since.history) {
       sayOnce(`refused:${existing}:${since.reason}`, `[dudu] ${since.message}`);
-      putOff.set(existing, { stamp, until: now() + HUGE_REFUSE_FOR });
+      if (since.reason !== 'busy') putOff.set(existing, { stamp, until: now() + HUGE_REFUSE_FOR });
       return { sessionId: existing, reused: true, updated: false, deferred: true, reason: since.reason };
     }
     const history = since ? since.history : await readHistory(source, summary, fresh, syncOnly);
     if (syncOnly && existing) {
       const wait = Math.min(5 * 60_000, (now() - began) * (foreground ? 6 : 30));
-      syncRead.set(existing, { at: now(), wait: !foreground && await isHuge(summary) ? Math.max(wait, HUGE_SYNC_EVERY) : wait });
+      syncRead.set(existing, { at: now(), wait: !foreground && !since?.window && await isHuge(summary) ? Math.max(wait, HUGE_SYNC_EVERY) : wait });
     }
     if (existing) {
       const withImages = await picturedHistory(source, summary, history, fresh);
       // Only the end of the conversation was read: it can append what is new, but it is not what a copy is rebuilt from.
-      const repaired = history.partial ? null : await repair({ sessionId: existing, history: withImages, route: source.route });
+      const repaired = since?.window || history.partial ? null : await repair({ sessionId: existing, history: withImages, route: source.route });
       if (repaired) {
         await synchronize({ sessionId: repaired.sessionId, history: withImages, route: source.route,
           checkpoint: async () => remember(repaired.sessionId, withImages, await capture(repaired.sessionId, withImages)) });
@@ -702,7 +710,7 @@ export function createNativeSessions({ sources, persistence, workspaces, attachm
         checked.set(repaired.sessionId, stamp);
         return { ...repaired, reused: false };
       }
-      const result = await synchronize({ sessionId: existing, history: withImages, route: source.route,
+      const result = await synchronize({ sessionId: existing, history: withImages, route: source.route, window: since?.window,
         checkpoint: async () => remember(existing, withImages, await capture(existing, withImages)) });
       if (since) {
         sayOnce(`read:${existing}:${stamp}`, `[dudu] Claude sync of a large transcript (${Math.round((summary.size ?? 0) / 1048576)} MB, session ${existing}): ` +

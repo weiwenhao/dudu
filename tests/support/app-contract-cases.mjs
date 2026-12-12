@@ -234,6 +234,11 @@ export async function sampleResponses(root) {
       sync.changed();
       boardSyncCases['events (board replay)'] = { cursor: 0, events: [], board: await sync.poll(connection, snapshot.syncCursor) };
       boardSyncCases['events (board reset)'] = { cursor: 0, events: [], board: await sync.poll(connection, 'expired') };
+      if (boardSyncModule.BOARD_FIELDS) {
+        const compact = { client: { capabilities: [boardSyncModule.BOARD_SYNC, boardSyncModule.BOARD_FIELDS] } };
+        boardSyncCases['board.list (compact snapshot)'] = await sync.read(compact);
+        boardSyncCases['events (board field changes)'] = { cursor: 0, events: [], board: await sync.poll(compact, snapshot.syncCursor) };
+      }
       if (boardSyncModule.BOARD_MESSAGES) {
         const viewer = { client: { capabilities: [boardSyncModule.BOARD_SYNC, boardSyncModule.BOARD_MESSAGES] } };
         const withMessages = boardSyncModule.createNativeBoardSync(() => ({
