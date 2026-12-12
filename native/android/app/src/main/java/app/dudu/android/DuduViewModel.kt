@@ -1903,19 +1903,21 @@ class DuduViewModel(application: Application) : AndroidViewModel(application) {
                             attachments = if (ownsDraft) outgoing.attachments else it.attachments, problem = refused) }
                     }
                 } else if (currentGeneration == generation) {
-                    val admitted = received()
-                    if (admitted) {
-                        changeOutgoing(session.id, next) { it.copy(failed = false) }
-                        // A watch may admit the input while its failed HTTP receipt is being saved.
-                        clearSentDraft(name, next)
-                    } else {
+                    if (!received()) {
                         // No list keeps a message that did not go (owner, 2026-11-22, as the iPhone): it comes back to the box, its input keeping its id for the next try, and a
                         // spoken one is added to the draft.
                         outboxes[session.id] = outboxes[session.id].orEmpty().filterNot { it.requestId == next }
                         writeOutbox(outgoingKey, outboxes[session.id].orEmpty())
-                        if (!ownsDraft && state.value.session?.id != session.id) restoreSpokenDraft(name, outgoing.text)
                     }
-                    if (state.value.session?.id == session.id) {
+                    // The watch can confirm delivery while the failed receipt is being saved.
+                    val admitted = received()
+                    if (admitted) {
+                        if (currentGeneration == generation) changeOutgoing(session.id, next) { it.copy(failed = false) }
+                        clearSentDraft(name, next)
+                    } else if (!ownsDraft && (currentGeneration != generation || state.value.session?.id != session.id)) {
+                        restoreSpokenDraft(name, outgoing.text)
+                    }
+                    if (currentGeneration == generation && state.value.session?.id == session.id) {
                         if (ownsDraft) inputRequestId = next.takeUnless { admitted }
                         else if (!admitted) inputRequestId = null
                         mutable.update { it.copy(sending = false, outbox = outboxes[session.id].orEmpty(),
