@@ -45,7 +45,7 @@ export { installSessionActivityUpdates } from './lib/session-activity-updates.js
 export { installHarnessStats } from './lib/harness-stats.js';
 export { installHarnessForeground } from './lib/harness-foreground.js';
 export { installCodexSpeed } from './lib/codex-speed.jsx';
-export { installContextUsage } from './lib/context-usage.js';
+export { installContextUsage } from './lib/context-usage.jsx';
 export { installContextHandoff } from './lib/context-handoff.js';
 export { installCollectorNotifications } from './collector/notifications.js';
 export { installIssueHeader, ISSUE_HEADER_SLOT } from './lib/session-header.jsx';
