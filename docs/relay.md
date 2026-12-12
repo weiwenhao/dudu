@@ -1,8 +1,8 @@
 # Relay 设计（2026-12-09）
 
-Go 服务、Desktop 插件、iPhone 和 Android 均已实现 Relay。插件与 Go 服务已在本机联调。bookprd 的文字中继已上线，HTTPS 证书通过 acme-dns 自动续期。两端手机候选版还待真机验收和发布。[部署记录](../relay/deploy/bookprd/README.md)
+Go 服务、Desktop 插件、iPhone 和 Android 均已实现 Relay。生产 Relay 于 2026-12-12 从 `bookprd` 迁至 `dudu`，沿用原域名、数据和限速配置。新机通过 acme-dns 自动续期。[当前部署](../relay/deploy/dudu/README.md) · [旧机部署记录](../relay/deploy/bookprd/README.md)
 
-**生产仍运行开放注册的文字 Relay。** 2026-12-10 核对了 bookprd 正在运行的程序和容器配置。每台电脑及每台手机均限速 256 Kbit/s，支持按电脑 ID 封禁。按插件版本控制首次登记和电脑白名单已在代码中实现，等待部署。[首次切换步骤](../relay/README.md#publishing-and-admitting-desktop-releases)
+**生产默认使用文字模式，单台电脑可加入完整传输白名单。** 普通电脑及手机各限速 256 Kbit/s，支持按电脑 ID 封禁。生产仍接受旧客户端的签名登记，按插件版本控制首次登记将在兼容版本分发后启用。[首次切换步骤](../relay/README.md#publishing-and-admitting-desktop-releases)
 
 ## 已定的事（主人 2026-12-09）
 
@@ -235,7 +235,7 @@ iOS 和 Android 的「连接地址」展示电脑同步的内网、公网和 Rel
 
 - relay 终止 TLS（在 nginx 上），能看到明文，包括令牌；这点和任何反向代理一样。开启确认窗说明「数据将经过 Dudu 的中继服务器，只支持文字，不支持图片和视频」（见「界面」）。端到端加密的难点在 WebView（页面请求没法做应用层加密），以后只能单独给原生接口做。
 - 每个请求结束时，Relay 日志记录电脑 ID 的短哈希、请求类别、状态码、两个方向各自的字节数和耗时。生产容器按文件大小轮转，每个文件最多 20 MB，最多 7 个。请求日志不含请求头、正文或令牌。
-- SQLite 按完整 `hostId` 和 UTC 月份累计请求体与响应体的字节数，每 30 秒写入一次。运维命令 `stats` 显示本月流量前十。只读查询可以列出所有有流量的 ID，或按 Desktop 复制的 ID 单查。两次读数的差值可以估算采样期间的双向合计平均带宽。历史分钟速率没有单独保存。[线上查询命令](../relay/deploy/bookprd/README.md#traffic-by-computer)
+- SQLite 按完整 `hostId` 和 UTC 月份累计请求体与响应体的字节数，每 30 秒写入一次。运维命令 `stats` 显示本月流量前十。只读查询可以列出所有有流量的 ID，或按 Desktop 复制的 ID 单查。两次读数的差值可以估算采样期间的双向合计平均带宽。历史分钟速率没有单独保存。[线上查询命令](../relay/deploy/dudu/README.md)
 - SQLite 保存批次校验密钥和限额、电脑公钥及其所属批次和登记时间、封禁名单、月流量和额度覆盖值。在线连接在内存里。数据库和备份应仅允许运营人员和服务账号访问，迁移时需要保留已登记公钥，以便已关闭批次的电脑继续重连。
 - relay 是可选的，默认关闭。隐私政策和 App Store 隐私问卷：主人 2026-12-10 说不需要改，不动。
 

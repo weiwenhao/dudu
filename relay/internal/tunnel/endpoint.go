@@ -21,9 +21,10 @@ import (
 
 // EndpointConfig is what the registration endpoint works with.
 type EndpointConfig struct {
-	Enrollments *store.Store
-	Registry    *Registry
-	Replay      *ReplayCache
+	Enrollments        *store.Store
+	LegacyRegistration bool
+	Registry           *Registry
+	Replay             *ReplayCache
 	// Mode is told to the computer in the 101 after its identity is verified.
 	Mode func(hostID string) string
 	// Banned says whether a computer may not register.

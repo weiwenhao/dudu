@@ -87,18 +87,19 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 	edgeConfig := edge.Config{
 		Domain:         cfg.Domain,
 		Mode:           cfg.Mode,
-		FullHosts:     cfg.FullHosts,
+		FullHosts:      cfg.FullHosts,
 		TrustedProxies: cfg.TrustedProxies,
 		Limits:         cfg.Edge,
 	}
 	ep, err := tunnel.NewEndpoint(tunnel.EndpointConfig{
-		Enrollments: st,
-		Registry:    s.reg,
-		Replay:      tunnel.NewReplayCache(cfg.Tunnel.ReplayTTL, cfg.Tunnel.ReplayMax, cfg.Tunnel.Skew),
-		Mode:        func(hostID string) string { return string(edgeConfig.ModeForHost(hostID)) },
-		Banned:      s.bans.HostBanned,
-		Limits:      cfg.Tunnel,
-		Log:         log,
+		Enrollments:        st,
+		LegacyRegistration: cfg.LegacyRegistration,
+		Registry:           s.reg,
+		Replay:             tunnel.NewReplayCache(cfg.Tunnel.ReplayTTL, cfg.Tunnel.ReplayMax, cfg.Tunnel.Skew),
+		Mode:               func(hostID string) string { return string(edgeConfig.ModeForHost(hostID)) },
+		Banned:             s.bans.HostBanned,
+		Limits:             cfg.Tunnel,
+		Log:                log,
 	})
 	if err != nil {
 		return fail(err)

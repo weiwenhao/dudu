@@ -52,6 +52,12 @@ var errEnrollmentAuth = errors.New("invalid enrollment proof")
 // Called only after host signature, clock, replay and ban checks. A durable enrollment is keyed
 // by the entire public key; neither old usage rows nor the image allowlist grant admission.
 func (e *Endpoint) authorizeEnrollment(w http.ResponseWriter, r *http.Request, auth Auth, host, ip string, now time.Time) error {
+	if e.cfg.LegacyRegistration {
+		if !e.cfg.Registry.allowNew(ip, host, now) {
+			return ErrTooManyNew
+		}
+		return nil
+	}
 	challenge, proving := strings.CutPrefix(auth.ID, enrollmentIDPrefix)
 	if proving && !e.validChallenge(auth.Pub, challenge, now) {
 		return errEnrollmentAuth

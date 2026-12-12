@@ -19,17 +19,18 @@ const DefaultDomain = "dudu-relay.nature-lang.cn"
 
 // Config is everything Relay is told.
 type Config struct {
-	Listen         string // public listener, plain HTTP
-	Admin          string // local admin listener; empty turns it off
-	Domain         string
-	Mode           edge.Mode
-	FullHosts      map[string]struct{}
-	DataDir        string
-	TrustedProxies []netip.Prefix
-	LogLevel       slog.Level
-	LogFormat      string // "text" or "json"
-	Edge           edge.Limits
-	Tunnel         tunnel.Limits
+	Listen             string // public listener, plain HTTP
+	Admin              string // local admin listener; empty turns it off
+	Domain             string
+	Mode               edge.Mode
+	FullHosts          map[string]struct{}
+	DataDir            string
+	TrustedProxies     []netip.Prefix
+	LegacyRegistration bool
+	LogLevel           slog.Level
+	LogFormat          string // "text" or "json"
+	Edge               edge.Limits
+	Tunnel             tunnel.Limits
 }
 
 // DefaultConfig is what Relay runs with when the environment says nothing.
@@ -157,6 +158,16 @@ func ConfigFromEnv(env Lookup) (Config, error) {
 			hosts[id] = struct{}{}
 		}
 		c.FullHosts = hosts
+		return nil
+	})
+	each("RELAY_ENROLLMENT", func(v string) error {
+		switch v {
+		case "required":
+		case "legacy":
+			c.LegacyRegistration = true
+		default:
+			return fmt.Errorf("must be required or legacy")
+		}
 		return nil
 	})
 	each("RELAY_TRUSTED_PROXIES", func(v string) error {

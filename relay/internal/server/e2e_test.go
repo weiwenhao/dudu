@@ -87,6 +87,52 @@ func (f flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func TestLegacyRegistrationKeepsFullHostsScoped(t *testing.T) {
+	full, ordinary := tunneltest.NewKey(), tunneltest.NewKey()
+	env := map[string]string{
+		"RELAY_LISTEN":      "127.0.0.1:0",
+		"RELAY_DATA":        t.TempDir(),
+		"RELAY_ENROLLMENT":  "legacy",
+		"RELAY_IMAGE_HOSTS": full.HostID(),
+	}
+	cfg, err := server.ConfigFromEnv(func(key string) (string, bool) {
+		value, exists := env[key]
+		return value, exists
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Admin = ""
+	srv, err := server.New(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ctx) }()
+	t.Cleanup(func() {
+		stop()
+		if err := <-served; err != nil {
+			t.Error(err)
+		}
+	})
+	for _, computer := range []struct {
+		key  tunneltest.Key
+		mode string
+	}{{full, "full"}, {ordinary, "text"}} {
+		auth := computer.key.Authorization(time.Now().Unix(), tunneltest.RandomID())
+		conn, resp, err := tunneltest.Register(srv.Addr(), srv.Domain(), auth, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Conn.Close()
+		if resp.StatusCode != http.StatusSwitchingProtocols ||
+			resp.Header.Get("X-Dudu-Relay-Mode") != computer.mode {
+			t.Fatalf("registration: status=%d mode=%q, want %q", resp.StatusCode, resp.Header.Get("X-Dudu-Relay-Mode"), computer.mode)
+		}
+	}
+}
+
 func TestEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	cfg := server.DefaultConfig()

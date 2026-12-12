@@ -17,8 +17,8 @@ phone ──HTTPS──▶ nginx ──HTTP──▶ dudu-relay ◀── Upgrad
                                       └── requests go down the computer's own connection
 ```
 
-**Deployed:** `https://dudu-relay.nature-lang.cn` runs on the owner's server bookprd since 2026-12-10, behind the nginx container of the audiobook stack there. What was done, where
-everything is, how the certificate was made, how to roll back: [`deploy/bookprd/README.md`](deploy/bookprd/README.md) (the nginx block below is adapted there to a containerised nginx).
+**Deployed:** `https://dudu-relay.nature-lang.cn` moved to the `dudu` server on 2026-12-12.
+See the [current deployment and renewal](deploy/dudu/README.md) and the [original bookprd deployment](deploy/bookprd/README.md).
 
 ## Run it
 
@@ -53,6 +53,7 @@ limit); durations are Go durations (`90s`, `10m`, `1h`). A value that does not p
 | `RELAY_DOMAIN` | `dudu-relay.nature-lang.cn` | root domain; computers are `<hostId>.<domain>` |
 | `RELAY_MODE` | `text` | `text`: text only (no pictures, video, files, DSH web pages; size caps on RPC). `full`: lifts that |
 | `RELAY_IMAGE_HOSTS` | empty | Computer IDs or exact computer hostnames with full transfers and no bandwidth or monthly quota limits |
+| `RELAY_ENROLLMENT` | `required` | Require a registered release batch for first enrollment. `legacy` preserves signed registrations from earlier clients and keeps the per-source registration limits |
 | `RELAY_DATA` | `./data` | directory of the SQLite file (the Docker image sets `/data`) |
 | `RELAY_TRUSTED_PROXIES` | loopback, `10/8`, `172.16/12`, `192.168/16`, `fc00::/7` | peers whose `X-Forwarded-For` is believed (comma separated CIDRs) |
 | `RELAY_LOG_LEVEL` / `RELAY_LOG_FORMAT` | `info` / `text` | `debug`…`error`; `text` or `json`. Logs go to stderr |
