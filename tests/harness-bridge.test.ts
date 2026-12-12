@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AsyncQueue } from '../host/providers/async.mjs';
 import { analyzeRequest, createHarnessAdapter, harnessError, HarnessBridge } from '../host/providers/harness-bridge.mjs';
+import { contextUsageTracker } from '../host/providers/context-usage.mjs';
 
 type Chunk = { type: string; [key: string]: any };
 
@@ -80,8 +81,13 @@ test('model switching keeps the full DSH transcript outside native harness conte
   assert.equal(driver.started[0].model, modelId);
   assert.equal(driver.started[0].resume, 'native-old');
   assert.equal(driver.started[0].prompt, 'continue');
+  driver.handles[0].push({ type: 'context-usage', contextWindow: 272_000, usedTokens: 12_345 });
+  driver.handles[0].push({ type: 'usage', usage: { inputTokens: 4321, outputTokens: 10 } });
   driver.handles[0].push({ type: 'turn-end', ok: true });
-  assert.equal(finishOf(await pending).replayState.nativeSessionId, 'native-old');
+  const chunks = await pending;
+  assert.equal(finishOf(chunks).replayState.nativeSessionId, 'native-old');
+  assert.deepEqual(contextUsageTracker.snapshotOf('s1', 'fake', modelId), { contextWindow: 272_000, usedTokens: 12_345 });
+  assert.equal(chunks.find(chunk => chunk.type === 'usage')?.usage.inputTokens, 4321);
 });
 
 test('a switch to a model DSH runs itself gets a summary of the finished turns, not a refusal', async () => {

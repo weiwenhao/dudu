@@ -4,7 +4,7 @@
 // safe value DSH may read, but it leaves DSH's own context-occupancy ring permanently near 0%.
 //
 // This tracker keeps the real numbers on the side, outside DSH's session log and projections entirely, so
-// a dudu-rendered indicator can show real occupancy without ever feeding a real number back to DSH's own
+// Dudu's indicator can show real occupancy without ever feeding a real number back to DSH's own
 // compaction trigger. One singleton, shared by every provider's adapter instance.
 
 const MAX_SESSIONS = 200;
@@ -15,7 +15,7 @@ const MAX_SESSIONS = 200;
 export function createContextUsageTracker({ max = MAX_SESSIONS } = {}) {
   /** @type {Map<string, number>} `${providerId}:${modelId}` -> real context window, from the model catalog. */
   const capacityByModel = new Map();
-  /** @type {Map<string, {providerId: string, contextWindow: number, usedTokens: number, updatedAt: number, byProvider: Map<string, {contextWindow: number, usedTokens: number}>}>} sessionId -> latest reading, and the last one of each provider that ran in it. */
+  /** @type {Map<string, {contextWindow: number, usedTokens: number, byProvider: Map<string, {modelId: string, contextWindow: number, usedTokens: number}>}>} */
   const bySession = new Map();
 
   const capacityKey = (providerId, modelId) => `${providerId}:${modelId}`;
@@ -23,7 +23,7 @@ export function createContextUsageTracker({ max = MAX_SESSIONS } = {}) {
   return {
     /** A model's real context window, read once per `resolveModel` call (cheap to repeat; last write wins). */
     recordCapacity(providerId, modelId, contextWindow) {
-      if (!Number.isInteger(contextWindow) || contextWindow <= 0) return;
+      if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0 || contextWindow === Number.MAX_SAFE_INTEGER) return;
       capacityByModel.set(capacityKey(providerId, modelId), contextWindow);
     },
     /** The latest single request's prompt-side token count for one session, paired with its model's real capacity. */
@@ -38,8 +38,8 @@ export function createContextUsageTracker({ max = MAX_SESSIONS } = {}) {
       // One reading per provider: T3 Code keeps it on each provider thread, so an agent that comes back to a conversation is
       // measured by its own last turn, not by the one that ran after it.
       const byProvider = bySession.get(sessionId)?.byProvider ?? new Map();
-      byProvider.set(providerId, { contextWindow, usedTokens });
-      bySession.set(sessionId, { providerId, contextWindow, usedTokens, updatedAt: Date.now(), byProvider });
+      byProvider.set(providerId, { modelId, contextWindow, usedTokens });
+      bySession.set(sessionId, { contextWindow, usedTokens, byProvider });
     },
     /** A model's real context window, or undefined before its catalog was read. */
     capacityOf: (providerId, modelId) => capacityByModel.get(capacityKey(providerId, modelId)),
@@ -49,8 +49,12 @@ export function createContextUsageTracker({ max = MAX_SESSIONS } = {}) {
       return reading ? { usedTokens: reading.usedTokens, maxTokens: reading.contextWindow } : null;
     },
     /** `{contextWindow, usedTokens}`, or undefined before the first recorded request. */
-    snapshotOf(sessionId) {
-      const entry = bySession.get(sessionId);
+    snapshotOf(sessionId, providerId, modelId) {
+      let entry = bySession.get(sessionId);
+      if (providerId !== undefined) {
+        entry = entry?.byProvider.get(providerId);
+        if (entry?.modelId !== modelId) return undefined;
+      }
       return entry ? { contextWindow: entry.contextWindow, usedTokens: entry.usedTokens } : undefined;
     },
   };
@@ -58,12 +62,14 @@ export function createContextUsageTracker({ max = MAX_SESSIONS } = {}) {
 
 export const contextUsageTracker = createContextUsageTracker();
 
-/** The route: `{ sessionId }` -> `{ contextWindow, usedTokens }`, or `{}` before the first recorded request. */
+/** Return the latest reading, optionally for the provider and model that produced it. */
 export async function handleContextUsage(tracker, request) {
   try {
     const body = request.method === 'POST' ? await request.json().catch(() => ({})) : {};
     const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
-    return Response.json(sessionId ? (tracker.snapshotOf(sessionId) ?? {}) : {}, { headers: { 'cache-control': 'no-store' } });
+    const provider = typeof body?.provider === 'string' ? body.provider : undefined;
+    const model = typeof body?.model === 'string' ? body.model : undefined;
+    return Response.json(sessionId ? (tracker.snapshotOf(sessionId, provider, model) ?? {}) : {}, { headers: { 'cache-control': 'no-store' } });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400, headers: { 'cache-control': 'no-store' } });
   }

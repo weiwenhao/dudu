@@ -244,8 +244,9 @@ async function startProviders(ctx, folder, assignment) {
   const projects = createProjects({ registry: () => ctx.workspaceRegistry });
   assignment.projects = projects;
   assignment.providers = providers;
-  assignment.codexTiers = model => speedHandle && appendRecord
-    ? providers.sources().find(source => source.id === 'codex')?.driver?.serviceTiers(model) ?? [] : [];
+  const codexSpeedDriver = () => speedHandle && appendRecord
+    ? providers.sources().find(source => source.id === 'codex')?.driver : undefined;
+  assignment.codexTiers = model => codexSpeedDriver()?.serviceTiers(model) ?? [];
   assignment.codexSpeed = async (args = {}, signal = AbortSignal.timeout(LONG_POLL_MS)) => {
     const id = typeof args.session === 'string' && /^dsh:(.+)$/su.exec(args.session)?.[1];
     if (!id || id.startsWith('dudu-assistant-') || !speedHandle || !appendRecord) return { outcome: 'needs_clarification', code: 'invalid_session' };
@@ -324,6 +325,10 @@ async function startProviders(ctx, folder, assignment) {
       path: `/api/dudu/projects/${action}`, methods: ['POST'], requestBody: 'buffered',
       fetch: (request) => projects.handle(action, request),
     })),
+    registerRoute(ctx, {
+      path: '/api/dudu/sessions/codex-tiers', methods: ['POST'], requestBody: 'buffered',
+      fetch: () => Response.json({ models: codexSpeedDriver()?.serviceTierCatalog() ?? {} }, { headers: { 'cache-control': 'no-store' } }),
+    }),
     registerRoute(ctx, {
       path: '/api/dudu/sessions/codex-speed', methods: ['POST'], requestBody: 'buffered',
       fetch: async request => {

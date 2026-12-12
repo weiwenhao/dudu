@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useRef, useState, useSyncExternalStore } from 'react';
 import { ToggleGroup } from 'radix-ui';
 import { Button } from '../components/button.jsx';
 import { Scope } from './scope.jsx';
@@ -20,26 +20,20 @@ const styles = Object.entries(icons).map(([tier, image]) => {
   return label+' + span::after,'+label+':not(:has(+span))::after{content:"";display:inline-block;vertical-align:-1px;margin-inline-start:3px;--dudu-speed-icon:'+image+';width:'+(tier === 'priority' ? 12 : 15)+'px;'+iconStyle+'}';
 }).join('\n') + '.dudu .dudu-speed-icon{display:inline-block;flex:none;' + iconStyle + '}';
 
-function Options({ directory, sessionId, request, locked, reportFailure, useProjection }) {
+function Options({ directory, sessionId, request, locked, reportFailure, useProjection, useSession, catalog }) {
   const snapshot = useSyncExternalStore(listener => directory.subscribe(listener), () => directory.getSnapshot());
   const model = snapshot.current?.provider === 'codex' ? snapshot.current.model : null;
   const selection = useProjection('duduCodexSpeed');
-  const [catalog, setCatalog] = useState(null);
+  const isSubagent = useSession(state => !!state.subagent);
+  // Keep one catalog for the open menu so a background refresh cannot shift its rows under the pointer.
+  const [models] = useState(catalog);
+  const offered = model && models[model];
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
-  const failure = useRef(reportFailure);
-  failure.current = reportFailure;
-  useEffect(() => {
-    if (!model) return;
-    const controller = new AbortController();
-    request('sessions/codex-speed', { session: 'dsh:' + sessionId, model }, { signal: controller.signal })
-      .then(result => { if (!controller.signal.aborted) setCatalog({ model, sessionId, tiers: result.tiers ?? [] }); })
-      .catch(() => { if (!controller.signal.aborted) failure.current(T.pet.failed); });
-    return () => controller.abort();
-  }, [sessionId, model, snapshot.groups, request]);
-  if (!model || catalog?.model !== model || catalog.sessionId !== sessionId || !catalog.tiers.length) return null;
-  const tiers = ['standard', ...catalog.tiers];
-  const active = selection?.model === model ? selection.tier : 'standard';
+  const tiers = Array.isArray(offered) ? Object.keys(icons).filter(tier => offered.includes(tier)) : [];
+  if (!tiers.length || isSubagent || String(sessionId).startsWith('dudu-assistant-')) return null;
+  tiers.unshift('standard');
+  const active = selection?.model === model && tiers.includes(selection.tier) ? selection.tier : 'standard';
   async function pick(tier) {
     if (!tier || locked || pending.current || active === tier) return;
     pending.current = true;
@@ -68,9 +62,27 @@ export function installCodexSpeed(ctx, request) {
     const style = document.createElement('style');
     style.textContent = styles;
     document.head.appendChild(style);
+    const modelStore = ctx.modelDirectories.catalog?.store;
+    let snapshot;
+    let catalog = {};
+    let pending;
+    const sync = () => {
+      const value = modelStore?.getSnapshot().value;
+      if (value === snapshot) return;
+      snapshot = value;
+      pending?.abort();
+      if (!value?.groups.some(group => group.id === 'codex')) { catalog = {}; return; }
+      const controller = new AbortController();
+      pending = controller;
+      request('sessions/codex-tiers', {}, { signal: controller.signal })
+        .then(result => { if (!controller.signal.aborted) catalog = result.models ?? {}; })
+        .catch(() => { /* Keep the previous catalog on a transient error. */ });
+    };
+    const unsubscribe = modelStore?.subscribe(sync);
+    sync();
     const inject = sessionId => ({ directory: ctx.modelDirectories.directoryFor(sessionId).store });
     const options = ctx.slots.register({ name, id: 'dudu-speed', order: -100, inject },
-      props => <Options {...props} request={request} />);
+      props => <Options {...props} request={request} catalog={catalog} />);
     const indicator = ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
       name: 'conversation.input.right', id: 'dudu-speed-state', inject,
     }, function Indicator({ useProjection, directory }) {
@@ -79,6 +91,6 @@ export function installCodexSpeed(ctx, request) {
       return current?.provider === 'codex' && selection?.model === current.model && icons[selection.tier]
         ? <span hidden data-dudu-speed={selection.tier}/> : null;
     }));
-    return () => { indicator(); options(); style.remove(); };
+    return () => { unsubscribe?.(); pending?.abort(); indicator(); options(); style.remove(); };
   });
 }

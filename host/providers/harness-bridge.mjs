@@ -607,6 +607,8 @@ export function createHarnessAdapter(bridge) {
         } else if (event.type === 'usage') {
           usage ??= {};
           for (const [key, value] of Object.entries(event.usage)) usage[key] = (usage[key] ?? 0) + value;
+        } else if (event.type === 'context-usage') {
+          onUsage?.(undefined, event);
         } else if (event.type === 'step-end' || event.type === 'turn-end') {
           yield* closeOpen();
           if (event.type === 'turn-end' && event.ok === false) {
@@ -722,10 +724,17 @@ export function createHarnessAdapter(bridge) {
           for (const id of completed.forwarded) next.forwarded.add(id);
           return next;
         } : undefined;
-        const onUsage = (reported) => contextUsageTracker.recordUsage(
-          options.sessionId, driver.id, options.model,
-          (reported.inputTokens ?? 0) + (reported.cacheReadTokens ?? 0) + (reported.cacheWriteTokens ?? 0),
-        );
+        let hasNativeReading = false;
+        const onUsage = (reported, context) => {
+          if (context) {
+            hasNativeReading = true;
+            contextUsageTracker.recordCapacity(driver.id, options.model, context.contextWindow);
+            contextUsageTracker.recordUsage(options.sessionId, driver.id, options.model, context.usedTokens);
+          } else if (!hasNativeReading) {
+            contextUsageTracker.recordUsage(options.sessionId, driver.id, options.model,
+              (reported.inputTokens ?? 0) + (reported.cacheReadTokens ?? 0) + (reported.cacheWriteTokens ?? 0));
+          }
+        };
         yield* step(run, signal, resumePending, goalRound, onUsage);
       } catch (error) {
         if (!(error instanceof HarnessFailure)) throw error;

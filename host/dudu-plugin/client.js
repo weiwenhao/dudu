@@ -705,7 +705,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ui?.installHarnessStats(ctx, { createElement: h, useMemo }));
         ctx.effect(() => ui?.installHarnessForeground(ctx, { createElement: h, useEffect, useState }, request));
         ctx.effect(() => ui?.installCodexSpeed(ctx, request));
-        ctx.effect(() => ui?.installContextUsage(ctx, { createElement: h, useState, useEffect, useRef }));
+        ctx.effect(() => ui?.installContextUsage(ctx, { createElement: h, useState, useEffect }, request));
       },
     };
 

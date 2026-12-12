@@ -7,7 +7,7 @@ import {
   claudeProjectionProfile, initialClaudeProjection, scriptedRuntime, streamJsonSession, withSessionCredentials,
 } from '@dudu/oar-adapter/testing';
 import { ClaudeNormalizer, ENTRYPOINT, WRITING_TOOLS, createClaudeProvider } from '../host/providers/drivers/claude.mjs';
-import { sandboxOf } from '../host/providers/drivers/codex.mjs';
+import { CodexNormalizer, sandboxOf } from '../host/providers/drivers/codex.mjs';
 import { compactOarSession, startOarRun } from '../host/providers/oar.mjs';
 
 // ---- OAR's records, as the normalizers read them ----------------------------------------------------------------
@@ -24,6 +24,13 @@ const turnEnded = (outcome: any) => frame([{ kind: 'turn_ended', outcome }]);
 const claude = () => new ClaudeNormalizer({ name: 'Claude', login: 'Run `claude` in a terminal and sign in.' });
 const run = (normalizer: any, records: any[]) => records.flatMap((record) => normalizer.feed(record));
 const types = (events: any[]) => events.map((event) => event.type);
+
+test('a Codex context sample can arrive without a billing-token sample', () => {
+  const normalizer = new CodexNormalizer({ name: 'ChatGPT', login: '' });
+  assert.deepEqual(normalizer.feed(frame([{
+    kind: 'usage', usage: { context: { tokens: 12_345, contextWindow: 272_000 } },
+  }])), [{ type: 'context-usage', usedTokens: 12_345, contextWindow: 272_000 }]);
+});
 
 test('a Claude message is one step: reasoning and text stream in it, and the end of the message closes it', () => {
   const events = run(claude(), [thought('Let me think.'), said('Hi'), said('!'), messageStop(), turnEnded({ kind: 'completed' })]);
@@ -101,7 +108,7 @@ test('a turn through OAR streams the harness\'s words and tool calls, then ends 
   const handle = await driver.start({ prompt: 'list files', cwd, signal: new AbortController().signal });
   assert.ok(handle.nativeSessionId, 'the OAR session id is the harness\'s own session id');
   const events = await collect(handle);
-  assert.deepEqual(types(events), ['text-delta', 'tool-call', 'step-end', 'tool-result', 'text-delta', 'usage', 'step-end', 'turn-end']);
+  assert.deepEqual(types(events), ['text-delta', 'tool-call', 'step-end', 'tool-result', 'text-delta', 'context-usage', 'usage', 'step-end', 'turn-end']);
   assert.deepEqual(events[1], { type: 'tool-call', id: events[1].id, name: 'Bash', input: { command: 'ls' } });
   assert.equal(events[3].output, 'a.txt');
   assert.equal(turns[0].input, 'list files');

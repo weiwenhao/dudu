@@ -148,6 +148,11 @@ export class OarNormalizer {
     // Some runtimes put usage after turn_ended in the same frame. Read it before the terminal boundary.
     for (const event of record.body?.events ?? []) {
       if (event.kind !== 'usage') continue;
+      const context = event.usage?.context;
+      if (Number.isSafeInteger(context?.contextWindow) && context.contextWindow > 0
+          && Number.isFinite(context.tokens) && context.tokens >= 0) {
+        events.push({ type: 'context-usage', contextWindow: context.contextWindow, usedTokens: context.tokens });
+      }
       const usage = inclusiveUsage(event.usage?.total ?? event.usage?.tokens);
       if (!usage) continue;
       const delta = usageDelta(usage, this.#usage);
@@ -777,6 +782,10 @@ export function createOarProvider({ id, name, runtime, runtimeFor, installation:
         /** How much of the account's plan is left, for the provider that can say (`quota({ command, environment, version, signal })`; see `providers/quota/`). */
         ...(typeof quota === 'function' ? { quota } : {}),
         serviceTiers(model) { return loaded?.models.find(item => item.id === model)?.serviceTiers ?? []; },
+        serviceTierCatalog() {
+          return Object.fromEntries((loaded?.models ?? []).flatMap(({ id, serviceTiers }) =>
+            serviceTiers?.length ? [[id, serviceTiers]] : []));
+        },
         async listModels() {
           const models = await load({ toDsh: true });
           // The harness's own default comes first: a provider's first model is what the provider chip selects.

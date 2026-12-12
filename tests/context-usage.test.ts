@@ -33,6 +33,8 @@ test('an agent that comes back to a conversation is measured by its own last tur
   assert.deepEqual(tracker.usageOf('s1', 'codex'), { usedTokens: 20_000, maxTokens: 100_000 });
   assert.equal(tracker.usageOf('s1', 'agy'), null, 'an agent that never ran here has no reading');
   assert.deepEqual(tracker.snapshotOf('s1'), { contextWindow: 100_000, usedTokens: 20_000 }, 'the page still shows the latest turn');
+  assert.deepEqual(tracker.snapshotOf('s1', 'claude', 'opus'), { contextWindow: 200_000, usedTokens: 150_000 });
+  assert.equal(tracker.snapshotOf('s1', 'claude', 'haiku'), undefined);
 });
 
 test('capacity is keyed by provider and model, never confused across either', () => {
@@ -45,17 +47,20 @@ test('capacity is keyed by provider and model, never confused across either', ()
   assert.equal(tracker.snapshotOf('s2')?.contextWindow, 300_000);
 });
 
-test('a non-positive or missing capacity is never recorded', () => {
+test('a non-positive, missing or host-only capacity is never recorded', () => {
   const tracker = createContextUsageTracker();
   tracker.recordCapacity('claude', 'opus', 0);
   tracker.recordCapacity('claude', 'haiku', -5);
   tracker.recordCapacity('claude', 'sonnet', undefined as unknown as number);
+  tracker.recordCapacity('claude', 'sentinel', Number.MAX_SAFE_INTEGER);
   tracker.recordUsage('s1', 'claude', 'opus', 1000);
   tracker.recordUsage('s2', 'claude', 'haiku', 1000);
   tracker.recordUsage('s3', 'claude', 'sonnet', 1000);
+  tracker.recordUsage('s4', 'claude', 'sentinel', 1000);
   assert.equal(tracker.snapshotOf('s1'), undefined);
   assert.equal(tracker.snapshotOf('s2'), undefined);
   assert.equal(tracker.snapshotOf('s3'), undefined);
+  assert.equal(tracker.snapshotOf('s4'), undefined);
 });
 
 test('old sessions are forgotten once the tracked count passes its bound, so it cannot grow without end', () => {

@@ -4,9 +4,17 @@
 // harness-bridged conversation (it is not what the harness itself actually holds, and this has broken a real
 // long session before). That leaves DSH's own ring permanently near 0% for these sessions, and only these.
 //
-// This pill reads the real numbers from host/providers/context-usage.mjs over its own small poll instead, and
-// only replaces DSH's own ring while the session's current provider is one of ours: a native DSH session (no
-// harness bridge, so DSH's own ring is already correct there) is left exactly as DSH renders it.
+// The composer wrapper hides that host-only reading; this pill draws the real harness reading separately.
+
+export function composerProjection(useProjection) {
+  return (key, select, ...options) => {
+    if (key !== 'contextPressure') return useProjection(key, select, ...options);
+    return useProjection(key, (value) => {
+      const pressure = value?.contextWindow === Number.MAX_SAFE_INTEGER ? undefined : value;
+      return select ? select(pressure) : pressure;
+    }, ...options);
+  };
+}
 
 const HARNESS = new Set(['claude', 'codex', 'pi', 'grok', 'kimi', 'opencode', 'antigravity', 'codebuddy', 'devin', 'factory', 'qwen', 'qoder']);
 const POLL_MS = 3000;
@@ -20,47 +28,37 @@ const STYLE = `
 .dudu-contextFill{fill:none;stroke:var(--dsw-alias-label-tertiary);stroke-width:2;stroke-linecap:round}
 `;
 
-function ContextUsagePill({ createElement: h, useState, useEffect, useRef, useProjection, sessionId }) {
+function ContextUsagePill({ createElement: h, useState, useEffect, request, useProjection, sessionId }) {
   const selection = useProjection('modelSelection');
-  const active = selection?.pending ?? selection?.lastUsed;
-  const provider = active?.provider;
-  const bridged = HARNESS.has(provider);
-  const [reading, setReading] = useState(null);
-  const rootRef = useRef(null);
+  const { provider, model } = selection?.lastUsed ?? {};
+  const [sample, setSample] = useState(null);
 
   useEffect(() => {
-    if (!sessionId || !bridged) { setReading(null); return undefined; }
-    let cancelled = false;
+    if (!sessionId || !HARNESS.has(provider) || !model) return undefined;
+    const controller = new AbortController();
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const response = await fetch('/api/dudu/context-usage/get', {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!cancelled && Number.isFinite(data?.contextWindow) && data.contextWindow > 0 && Number.isFinite(data?.usedTokens)) {
-          setReading({ contextWindow: data.contextWindow, usedTokens: data.usedTokens });
-        }
+        const { contextWindow, usedTokens } = await request('context-usage/get', { sessionId, provider, model }, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const reading = Number.isSafeInteger(contextWindow) && contextWindow > 0 && contextWindow < Number.MAX_SAFE_INTEGER
+          && Number.isFinite(usedTokens) && usedTokens >= 0 ? { contextWindow, usedTokens } : null;
+        setSample({ sessionId, provider, model, reading });
       } catch { /* a missed poll just keeps the previous reading until the next tick */ }
+      finally { inFlight = false; }
     };
     void poll();
     const timer = setInterval(poll, POLL_MS);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [sessionId, bridged]);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [sessionId, provider, model]);
 
-  // DSH's own ring is the one sibling the dock slot renders without a `data-composer-stat` of its own
-  // (StatsPills.tsx's pills both carry one); hide only it, only while this session is one of ours, and only
-  // for this one dock instance, so a native DSH session's own ring is never touched.
-  useEffect(() => {
-    const native = rootRef.current?.parentElement?.querySelector(':scope > span:not([data-composer-stat])');
-    if (!native || !bridged) return undefined;
-    native.style.display = 'none';
-    return () => { native.style.display = ''; };
-  }, [bridged]);
-
-  if (!bridged) return null;
-  if (!reading) return h('span', { ref: rootRef, className: 'dudu-contextPill', 'data-composer-stat': 'dudu-context' });
+  const reading = sample?.sessionId === sessionId && sample?.provider === provider && sample?.model === model
+    ? sample?.reading : null;
+  if (!reading) return null;
   const percent = Math.min(100, Math.round((reading.usedTokens / reading.contextWindow) * 100));
-  return h('span', { ref: rootRef, className: 'dudu-contextPill', 'data-composer-stat': 'dudu-context' }, [
+  return h('span', { className: 'dudu-contextPill', 'data-composer-stat': 'dudu-context' }, [
     h('svg', { key: 'ring', viewBox: '0 0 14 14', 'aria-hidden': true }, [
       h('circle', { key: 'track', className: 'dudu-contextTrack', cx: 7, cy: 7, r: RADIUS }),
       h('circle', {
@@ -72,14 +70,13 @@ function ContextUsagePill({ createElement: h, useState, useEffect, useRef, usePr
   ]);
 }
 
-/** Registers the pill; each mounted instance hides DSH's own ring beside it only while its own session is bridged. */
-export function installContextUsage(ctx, { createElement: h, useState, useEffect, useRef }) {
+export function installContextUsage(ctx, { createElement: h, useState, useEffect }, request) {
   const style = document.createElement('style');
   style.textContent = STYLE;
   document.head.appendChild(style);
   const disposeSlot = ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
     name: 'conversation.composer.dock', id: 'dudu:context', order: 2, registrant: 'dudu:context-usage',
     inject: (sessionId) => ({ sessionId }),
-  }, (props) => h(ContextUsagePill, { ...props, createElement: h, useState, useEffect, useRef })));
+  }, (props) => h(ContextUsagePill, { ...props, createElement: h, useState, useEffect, request })));
   return () => { disposeSlot(); style.remove(); };
 }

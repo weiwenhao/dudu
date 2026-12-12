@@ -1,4 +1,5 @@
 import { mirrorNativeSlot } from './native-slots.js';
+import { composerProjection } from './context-usage.js';
 
 /** Keep native sending/queuing intact while an empty composer reflects the idle native foreground. */
 export function installHarnessForeground(ctx, { createElement: h, useEffect, useState }, request) {
@@ -44,7 +45,7 @@ export function installHarnessForeground(ctx, { createElement: h, useEffect, use
       (state) => select(idleComposer ? { ...state, running: false } : state), ...options,
     );
     return h('div', { style: { display: 'contents' }, 'data-dudu-harness-background': backgroundOnly ? '' : undefined },
-      h(NativeComposer, { ...props, useSession }));
+      h(NativeComposer, { ...props, useSession, useProjection: composerProjection(props.useProjection) }));
   }
   return mirrorNativeSlot(ctx, h, slot, slot,
     (NativeComposer, props) => h(Foreground, { ...props, NativeComposer }),
